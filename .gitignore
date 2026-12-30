@@ -1,0 +1,4 @@
+planwarden
+planwarden.exe
+*.db
+node_modules

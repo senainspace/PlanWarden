@@ -1,0 +1,176 @@
+{
+  "format_version": "1.2",
+  "resource_changes": [
+    {
+      "address": "aws_security_group.web",
+      "mode": "managed",
+      "type": "aws_security_group",
+      "change": {
+        "actions": [
+          "create"
+        ],
+        "after": {
+          "name": "web",
+          "ingress": [
+            {
+              "from_port": 443,
+              "to_port": 443,
+              "protocol": "tcp",
+              "cidr_blocks": [
+                "0.0.0.0/0"
+              ],
+              "ipv6_cidr_blocks": []
+            },
+            {
+              "from_port": 22,
+              "to_port": 22,
+              "protocol": "tcp",
+              "cidr_blocks": [
+                "10.0.0.0/8"
+              ],
+              "ipv6_cidr_blocks": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "address": "aws_vpc_security_group_ingress_rule.postgres",
+      "mode": "managed",
+      "type": "aws_vpc_security_group_ingress_rule",
+      "change": {
+        "actions": [
+          "create"
+        ],
+        "after": {
+          "from_port": 5432,
+          "to_port": 5432,
+          "ip_protocol": "tcp",
+          "cidr_ipv4": "10.0.0.0/8",
+          "cidr_ipv6": null
+        }
+      }
+    },
+    {
+      "address": "aws_s3_bucket_acl.invoices",
+      "mode": "managed",
+      "type": "aws_s3_bucket_acl",
+      "change": {
+        "actions": [
+          "update"
+        ],
+        "after": {
+          "bucket": "shop-invoices",
+          "acl": "private"
+        }
+      }
+    },
+    {
+      "address": "aws_s3_bucket_public_access_block.invoices",
+      "mode": "managed",
+      "type": "aws_s3_bucket_public_access_block",
+      "change": {
+        "actions": [
+          "create"
+        ],
+        "after": {
+          "block_public_acls": true,
+          "block_public_policy": true,
+          "ignore_public_acls": true,
+          "restrict_public_buckets": true
+        }
+      }
+    },
+    {
+      "address": "aws_db_instance.orders",
+      "mode": "managed",
+      "type": "aws_db_instance",
+      "change": {
+        "actions": [
+          "create"
+        ],
+        "after": {
+          "engine": "postgres",
+          "publicly_accessible": false,
+          "backup_retention_period": 7,
+          "deletion_protection": true,
+          "storage_encrypted": true
+        }
+      }
+    },
+    {
+      "address": "aws_db_instance.reports",
+      "mode": "managed",
+      "type": "aws_db_instance",
+      "change": {
+        "actions": [
+          "create"
+        ],
+        "after": {
+          "engine": "mysql",
+          "publicly_accessible": false,
+          "storage_encrypted": true,
+          "backup_retention_period": 7,
+          "deletion_protection": true
+        }
+      }
+    },
+    {
+      "address": "aws_ebs_volume.uploads",
+      "mode": "managed",
+      "type": "aws_ebs_volume",
+      "change": {
+        "actions": [
+          "create"
+        ],
+        "after": {
+          "size": 100,
+          "encrypted": true
+        }
+      }
+    },
+    {
+      "address": "aws_instance.api",
+      "mode": "managed",
+      "type": "aws_instance",
+      "change": {
+        "actions": [
+          "create"
+        ],
+        "after": {
+          "instance_type": "t3.small",
+          "metadata_options": [
+            {
+              "http_tokens": "required"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "address": "aws_iam_policy.deploy",
+      "mode": "managed",
+      "type": "aws_iam_policy",
+      "change": {
+        "actions": [
+          "create"
+        ],
+        "after": {
+          "name": "deploy",
+          "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Effect\": \"Allow\", \"Action\": [\"s3:GetObject\", \"s3:PutObject\"], \"Resource\": \"arn:aws:s3:::shop-invoices/*\"}]}"
+        }
+      }
+    },
+    {
+      "address": "aws_s3_bucket_acl.old",
+      "mode": "managed",
+      "type": "aws_s3_bucket_acl",
+      "change": {
+        "actions": [
+          "delete"
+        ],
+        "after": null
+      }
+    }
+  ]
+}

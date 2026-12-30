@@ -1,0 +1,165 @@
+package main
+
+import (
+	"embed"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"io/fs"
+	"log"
+	"net/http"
+	"strconv"
+	"time"
+)
+
+// The built React app and the sample plans are packed into the program.
+//
+//go:embed web/dist testdata
+var webFiles embed.FS
+
+const maxPlanSize = 20 << 20 // 20 MB
+
+type server struct {
+	store    *Store
+	policies []Policy
+}
+
+func serveCommand(args []string) error {
+	flags := flag.NewFlagSet("planwarden serve", flag.ExitOnError)
+	addr := flags.String("addr", "localhost:8080", "address to listen on")
+	dbPath := flags.String("db", "planwarden.db", "SQLite file for the previous checks")
+	policyDir := flags.String("policies", "", "folder with your own .sql rules (default: the built-in rules)")
+	flags.Parse(args)
+
+	policies, err := loadPolicies(*policyDir)
+	if err != nil {
+		return err
+	}
+	store, err := openStore(*dbPath)
+	if err != nil {
+		return err
+	}
+	defer store.db.Close()
+
+	app := &server{store: store, policies: policies}
+	httpServer := &http.Server{Addr: *addr, Handler: app.routes(), ReadHeaderTimeout: 5 * time.Second}
+	fmt.Printf("PlanWarden is running on http://%s\n", *addr)
+	return httpServer.ListenAndServe()
+}
+
+func (s *server) routes() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/rules", s.listRules)
+	mux.HandleFunc("GET /api/checks", s.listChecks)
+	mux.HandleFunc("POST /api/checks", s.createCheck)
+	mux.HandleFunc("GET /api/checks/{id}", s.getCheck)
+	mux.HandleFunc("DELETE /api/checks/{id}", s.deleteCheck)
+	mux.Handle("GET /samples/", http.StripPrefix("/samples/", http.FileServerFS(subFolder("testdata"))))
+	mux.Handle("GET /", http.FileServerFS(subFolder("web/dist")))
+
+	// Stops other websites from sending changes to this server through the user's browser.
+	return http.NewCrossOriginProtection().Handler(mux)
+}
+
+func subFolder(name string) fs.FS {
+	folder, err := fs.Sub(webFiles, name)
+	if err != nil {
+		panic(err) // only possible if the folder name above is wrong
+	}
+	return folder
+}
+
+func (s *server) listRules(w http.ResponseWriter, r *http.Request) {
+	sendJSON(w, http.StatusOK, s.policies)
+}
+
+func (s *server) listChecks(w http.ResponseWriter, r *http.Request) {
+	list, err := s.store.List()
+	if err != nil {
+		sendError(w, err)
+		return
+	}
+	sendJSON(w, http.StatusOK, list)
+}
+
+// createCheck takes the plan as the request body and its file name as ?name=.
+func (s *server) createCheck(w http.ResponseWriter, r *http.Request) {
+	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxPlanSize))
+	if err != nil {
+		sendMessage(w, http.StatusRequestEntityTooLarge, "the plan is larger than 20 MB")
+		return
+	}
+	name := r.URL.Query().Get("name")
+	if name == "" {
+		name = "plan.json"
+	}
+	report, err := checkPlan(name, data, s.policies)
+	if err != nil {
+		sendMessage(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	report, err = s.store.Save(report)
+	if err != nil {
+		sendError(w, err)
+		return
+	}
+	sendJSON(w, http.StatusCreated, report)
+}
+
+func (s *server) getCheck(w http.ResponseWriter, r *http.Request) {
+	id, ok := readID(w, r)
+	if !ok {
+		return
+	}
+	report, err := s.store.Get(id)
+	if err != nil {
+		sendError(w, err)
+		return
+	}
+	sendJSON(w, http.StatusOK, report)
+}
+
+func (s *server) deleteCheck(w http.ResponseWriter, r *http.Request) {
+	id, ok := readID(w, r)
+	if !ok {
+		return
+	}
+	if err := s.store.Delete(id); err != nil {
+		sendError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func readID(w http.ResponseWriter, r *http.Request) (int64, bool) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		sendMessage(w, http.StatusBadRequest, "the id must be a number")
+		return 0, false
+	}
+	return id, true
+}
+
+func sendJSON(w http.ResponseWriter, status int, value any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	if err := json.NewEncoder(w).Encode(value); err != nil {
+		log.Println("could not send the answer:", err)
+	}
+}
+
+func sendMessage(w http.ResponseWriter, status int, message string) {
+	sendJSON(w, status, map[string]string{"error": message})
+}
+
+// sendError hides the details of unexpected errors from the user and logs them instead.
+func sendError(w http.ResponseWriter, err error) {
+	if errors.Is(err, errNotFound) {
+		sendMessage(w, http.StatusNotFound, err.Error())
+		return
+	}
+	log.Println(err)
+	sendMessage(w, http.StatusInternalServerError, "something went wrong on the server")
+}
