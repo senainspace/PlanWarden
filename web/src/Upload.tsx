@@ -1,5 +1,4 @@
 import { useState } from "react";
-import { Warden } from "./Warden";
 
 interface Props {
   busy: boolean;
@@ -12,7 +11,7 @@ export function Upload({ busy, onFile, onSample }: Props) {
 
   return (
     <>
-      <section className="hero start">
+      <section className="hero start scenic">
         <div>
           <h1>See the risk <em>before you apply</em></h1>
           <p className="lead">
@@ -24,7 +23,6 @@ export function Upload({ busy, onFile, onSample }: Props) {
             <button className="button" onClick={() => document.getElementById("samples")?.scrollIntoView({ behavior: "smooth" })}>Browse the examples</button>
           </p>
         </div>
-        <Warden worried />
       </section>
 
       <section>

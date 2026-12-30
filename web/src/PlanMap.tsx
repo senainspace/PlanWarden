@@ -29,9 +29,9 @@ export const ruleIcons: Record<string, string> = {
   storage_public: groups[1].icon,
 };
 
-const groupOf = (item: Item) => groups.find((g) => g.types.test(item.type))!;
-const typeName = (type: string) => type.replace(/^aws_/, "").split("_").map((w) => words[w] ?? w).join(" ");
-const shortName = (item: Item) => item.address.slice(item.address.lastIndexOf(item.type + ".") + item.type.length + 1);
+export const groupOf = (item: Item) => groups.find((g) => g.types.test(item.type))!;
+export const typeName = (type: string) => type.replace(/^aws_/, "").split("_").map((w) => words[w] ?? w).join(" ");
+export const shortName = (item: Item) => item.address.slice(item.address.lastIndexOf(item.type + ".") + item.type.length + 1);
 
 interface Props {
   items: Item[];
@@ -40,8 +40,8 @@ interface Props {
   onSelect: (address: string | null) => void;
   game?: boolean; // every resource can be selected, and the order gives nothing away
   lit?: string[]; // resources that are repaired
-  half?: string[]; // resources that need one more piece
-  target?: string | null; // the resource under the dragged piece, or the one from a hint
+  half?: string[]; // resources that need one more fix
+  target?: string | null; // the resource under the dragged fix, or the one from a hint
 }
 
 export function PlanMap({ items, findings, selected, onSelect, game = false, lit = [], half = [], target }: Props) {

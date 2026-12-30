@@ -31,7 +31,7 @@ var pieceNames = map[string]string{
 
 // levelList names the sample plan behind each level. The titles must not give the answer away.
 var levelList = []struct{ id, sample, title, story string }{
-	{"first-day", "ssh-open", "First day", "One small change to warm up. Read the settings and choose a piece."},
+	{"first-day", "ssh-open", "First day", "One small change to warm up. Read the settings and choose a fix."},
 	{"four-servers", "mixed-servers", "Four servers", "They look the same, but do they have the same settings?"},
 	{"website", "public-website", "The new website", "Marketing wants the website online today."},
 	{"invoices", "public-bucket", "A place for invoices", "Accounting needs storage for its files."},

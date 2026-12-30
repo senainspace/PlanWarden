@@ -3,7 +3,6 @@ import type { Report, Rule, Severity } from "./api";
 import { PlanMap } from "./PlanMap";
 import { levels, Tag } from "./Severity";
 import { Sql } from "./Sql";
-import { Warden } from "./Warden";
 
 interface Props {
   report: Report;
@@ -31,7 +30,7 @@ export function ReportView({ report, rules, onNew, onEdit }: Props) {
 
   return (
     <>
-      <section className="hero">
+      <section className={total > 0 ? "hero scenic dark" : "hero scenic"}>
         <div>
           <h1>{title}</h1>
           <p className="lead">
@@ -40,7 +39,6 @@ export function ReportView({ report, rules, onNew, onEdit }: Props) {
           </p>
           <p className="samples"><button className="button" onClick={onNew}>Check another plan</button></p>
         </div>
-        <Warden worried={total > 0} />
       </section>
 
       {report.items.length > 0 && <PlanMap items={report.items} findings={report.findings} selected={address} onSelect={select} />}

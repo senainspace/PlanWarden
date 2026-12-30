@@ -1,7 +1,11 @@
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import * as api from "./api";
-import { PlanMap, ruleIcons } from "./PlanMap";
-import { Warden } from "./Warden";
+import { clues } from "./clues";
+import type { Scene } from "./Dive";
+import { PlanMap, ruleIcons, shortName, typeName } from "./PlanMap";
+import { playEnd, playRight, playWrong, setSound, soundIsOn, startPad, stopPad } from "./sound";
+
+const Dive = lazy(() => import("./Dive")); // the 3D code is only loaded for a level
 
 const maxMistakes = 3; // the same number as in game.go
 
@@ -30,28 +34,27 @@ export function Game() {
   const stars = levels.reduce((sum, l) => sum + l.stars, 0);
   const points = levels.reduce((sum, l) => sum + l.points, 0);
   return (
-    <>
+    <div className="play">
       <section className="hero">
         <div>
-          <h1>Repair the plan <em>before it goes live</em></h1>
-          <p className="lead">Read the settings, and drag the right piece onto each unsafe resource. Some plans are already safe, so do not trust every piece.</p>
+          <h1>Bring the light back</h1>
+          <p className="lead">Ride a small cloud into the inside of a big one. Something in there is unsafe, and the lights are out. Throw the right fix, and watch it wake up.</p>
           <p className="stats"><span><b>{stars}</b> of {levels.length * 3} stars</span><span><b>{points}</b> points</span></p>
         </div>
-        <Warden worried={stars < levels.length * 3} />
       </section>
       <ul className="levels">
         {levels.map((l, i) => (
           <li key={l.id}>
-            <button className={l.played ? "card level done" : "card level"} onClick={() => start(i)}>
+            <button className={`level s${l.stars}`} onClick={() => { startPad(); start(i); }}>
               <span className="number">{i + 1}</span>
               <span className="name">{l.title}</span>
               <span className="about">{l.story}</span>
-              <span className="foot"><Stars count={l.stars} /><span className="soft">{l.resources} {l.resources === 1 ? "resource" : "resources"}</span></span>
+              <span className="foot"><Stars count={l.stars} /><span>{l.resources} {l.resources === 1 ? "device" : "devices"}</span></span>
             </button>
           </li>
         ))}
       </ul>
-    </>
+    </div>
   );
 }
 
@@ -71,25 +74,25 @@ interface Drag {
   rule: string;
   x: number;
   y: number;
-  over: string | null; // the resource under the piece
+  over: string | null; // the resource under the fix
 }
 
-const addressAt = (x: number, y: number) =>
-  document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-address]")?.dataset.address ?? null;
-
+// The server calls the fix of one rule a piece. In the scene it is a ball of light.
 function Round({ number, level, onList, onAgain, onNext }: RoundProps) {
   const [items, setItems] = useState<api.LevelItem[]>([]);
   const [pieces, setPieces] = useState<api.Piece[]>([]);
   const [selected, setSelected] = useState<string | null>(null);
-  const [picked, setPicked] = useState<string | null>(null); // the rule of the piece in hand, without dragging
   const [drag, setDrag] = useState<Drag | null>(null);
   const [round, setRound] = useState<api.Round>({ moves: [], hints: 0 });
   const [answers, setAnswers] = useState<api.Answer[]>([]); // one for every move
   const [hint, setHint] = useState<api.Move | null>(null);
   const [score, setScore] = useState<api.Score | null>(null);
+  const [flat, setFlat] = useState(false); // the map instead of the 3D scene
+  const [sound, changeSound] = useState(soundIsOn);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const dragged = useRef(false); // a drag also ends with a click, which must not pick the piece
+  const dragged = useRef(false); // a drag also ends with a click, which must not throw the fix again
+  const scene = useRef<Scene>(null);
 
   async function run(action: () => Promise<void>) {
     setBusy(true);
@@ -108,24 +111,26 @@ function Round({ number, level, onList, onAgain, onNext }: RoundProps) {
       const loaded = await api.getLevel(level.id);
       setItems(loaded.items);
       setPieces(loaded.pieces);
-      setSelected(loaded.items[0].address);
     });
+    return stopPad;
   }, []);
 
   const finish = async (done: api.Round) => {
-    setScore(await api.finishLevel(level.id, done));
+    const result = await api.finishLevel(level.id, done);
+    setScore(result);
     setSelected(null);
-    setPicked(null);
-    window.scrollTo(0, 0);
+    if (result.missed.length === 0) playEnd();
   };
 
-  const place = (rule: string, address: string) => {
-    setPicked(null);
+  const place = (rule: string, address: string | null) => {
+    if (!address || busy || score) return;
     setSelected(address);
-    if (busy || score || answers.some((a, i) => a.correct && round.moves[i].rule === rule && round.moves[i].address === address)) return;
+    if (answers.some((a, i) => a.correct && round.moves[i].rule === rule && round.moves[i].address === address)) return;
     run(async () => {
       const answer = await api.sendMove(level.id, { address, rule });
       const done = { ...round, moves: [...round.moves, { address, rule }] };
+      scene.current?.throwFix(address, answer.correct);
+      (answer.correct ? playRight : playWrong)();
       setRound(done);
       setAnswers([...answers, answer]);
       setHint(null);
@@ -141,9 +146,20 @@ function Round({ number, level, onList, onAgain, onNext }: RoundProps) {
       if (move.address) setSelected(move.address);
     });
 
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const piece = pieces[Number(e.key) - 1];
+      if (piece && !e.ctrlKey && !e.metaKey && !e.altKey) place(piece.rule, selected);
+    };
+    addEventListener("keydown", onKey);
+    return () => removeEventListener("keydown", onKey);
+  });
+
+  const addressAt = (x: number, y: number) =>
+    document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-address]")?.dataset.address ?? scene.current?.pick(x, y) ?? null;
   const startDrag = (rule: string, e: React.PointerEvent<HTMLButtonElement>) => {
     dragged.current = false;
-    if (e.button !== 0 || score) return;
+    if (e.button !== 0) return;
     e.currentTarget.setPointerCapture(e.pointerId);
     setDrag({ rule, x: e.clientX, y: e.clientY, over: null });
   };
@@ -154,103 +170,99 @@ function Round({ number, level, onList, onAgain, onNext }: RoundProps) {
     setDrag({ ...drag, x: e.clientX, y: e.clientY, over: addressAt(e.clientX, e.clientY) });
   };
   const endDrag = (e: React.PointerEvent) => {
-    const address = addressAt(e.clientX, e.clientY);
-    if (drag && dragged.current && address) place(drag.rule, address);
+    if (drag && dragged.current) place(drag.rule, addressAt(e.clientX, e.clientY));
     setDrag(null);
   };
 
   const mistakes = answers.filter((a) => !a.correct).length;
-  const fixed = answers.length - mistakes;
-  const fixedOn = (address: string) => answers.filter((a, i) => a.correct && round.moves[i].address === address);
-  const repaired = items.map((i) => i.address).filter((a) => fixedOn(a).length > 0);
-  const half = repaired.filter((a) => fixedOn(a).length < fixedOn(a)[0].problems);
-  // When the plan goes live, everything that is not broken gets its light.
-  const lit = score ? items.map((i) => i.address).filter((a) => !score.missed.some((f) => f.address === a)) : repaired.filter((a) => !half.includes(a));
   const won = score !== null && score.missed.length === 0 && score.mistakes < maxMistakes;
+  const over = drag?.over ?? hint?.address ?? null;
+  const state = useMemo(() => {
+    const fixedOn = (address: string) => answers.filter((a, i) => a.correct && round.moves[i].address === address);
+    const missed = score?.missed.map((f) => f.address) ?? [];
+    const repaired = items.map((i) => i.address).filter((a) => fixedOn(a).length > 0);
+    const half = repaired.filter((a) => fixedOn(a).length < fixedOn(a)[0].problems);
+    // When the plan goes live, everything that is not broken gets its light.
+    const lit = score ? items.map((i) => i.address).filter((a) => !missed.includes(a)) : repaired.filter((a) => !half.includes(a));
+    return { lit, half: score ? [] : half, missed, selected, target: over, end: !score ? "" as const : won ? "won" as const : "lost" as const };
+  }, [items, answers, score, selected, over]);
 
   const item = items.find((i) => i.address === selected);
   const last = answers.length - 1;
-  const missed = score?.missed.filter((f) => f.address === selected) ?? [];
   const inHand = drag && dragged.current ? pieces.find((p) => p.rule === drag.rule) : undefined;
+  const go = (by: number) => {
+    const at = items.findIndex((i) => i.address === selected);
+    setSelected(items[(at + by + items.length) % items.length].address);
+  };
 
   return (
-    <div className="round">
-      <section className="hero">
+    <div className="dive">
+      {items.length > 0 && !flat && (
+        <Suspense fallback={null}>
+          <Dive ref={scene} seed={level.id} items={items} state={state} onSelect={setSelected} onError={() => setFlat(true)} />
+        </Suspense>
+      )}
+      {flat && (
+        <div className="flat round">
+          <PlanMap items={items} findings={score?.missed ?? []} selected={selected} onSelect={setSelected} game lit={state.lit} half={state.half} target={over} />
+        </div>
+      )}
+
+      <header className="bar-top">
         <div>
           <button className="link" onClick={onList}>All levels</button>
           <h1>{number}. {level.title}</h1>
-          <p className="lead">{level.story}</p>
+          <p>{level.story}</p>
         </div>
-        {!score && (
-          <div className="stats">
-            <span>Repaired <b>{fixed}</b></span>
-            <span>Mistakes <b>{mistakes}</b> of {maxMistakes}</span>
-            <span>Hints <b>{round.hints}</b></span>
-            <button className="button main" disabled={busy || items.length === 0} onClick={() => run(() => finish(round))}>Apply the plan</button>
-          </div>
-        )}
-      </section>
+        <div className="tools-top">
+          <button className="glass small" aria-pressed={sound} onClick={() => { setSound(!sound); changeSound(!sound); }}>Sound {sound ? "on" : "off"}</button>
+          <button className="glass small" onClick={() => setFlat(!flat)}>{flat ? "3D view" : "Map view"}</button>
+          {!score && <button className="glass small" disabled={busy} onClick={askHint}>Hint, −50 points</button>}
+          {!score && <span className="lives" role="img" aria-label={`${mistakes} of ${maxMistakes} mistakes`}>{[0, 1, 2].map((i) => <i key={i} className={i < maxMistakes - mistakes ? "" : "off"} />)}</span>}
+          {!score && <button className="go" disabled={busy || items.length === 0} onClick={() => run(() => finish(round))}>Apply the plan</button>}
+        </div>
+      </header>
+
       {error && <p className="error" role="alert">{error}</p>}
       {score && <Result score={score} won={won} onList={onList} onAgain={onAgain} onNext={onNext} />}
 
-      <div className="play">
-        <PlanMap
-          items={items}
-          findings={score?.missed ?? []}
-          selected={selected}
-          onSelect={(address) => (picked && address ? place(picked, address) : picked && selected ? place(picked, selected) : setSelected(address))}
-          game
-          lit={lit}
-          half={half}
-          target={drag?.over ?? hint?.address}
-        />
-        <div className="side">
-          {!score && (
-            <section aria-label="Pieces">
-              <div className="title-row">
-                <h2>Pieces</h2>
-                <button className="link" disabled={busy} onClick={askHint}>Hint (−50)</button>
-              </div>
-              <div className="pieces">
-                {pieces.map((p) => (
-                  <button
-                    key={p.rule}
-                    className={hint?.rule === p.rule ? "piece target" : "piece"}
-                    data-rule={p.rule}
-                    aria-pressed={picked === p.rule}
-                    onPointerDown={(e) => startDrag(p.rule, e)}
-                    onPointerMove={moveDrag}
-                    onPointerUp={endDrag}
-                    onPointerCancel={() => setDrag(null)}
-                    onClick={() => !dragged.current && setPicked(picked === p.rule ? null : p.rule)}
-                  >
-                    <Icon rule={p.rule} />
-                    {p.name}
-                  </button>
-                ))}
-              </div>
-              <p className="soft small">
-                {picked ? "Now choose the resource that needs this piece." : "Drag a piece onto a resource. You can use a piece more than once."}
-              </p>
-            </section>
+      {(item || (hint && !hint.address)) && (
+        <section className="card-side glass" aria-live="polite">
+          {!score && hint && !hint.address && <p className="verdict clean">Nothing is broken any more. Apply the plan.</p>}
+          {!score && last >= 0 && round.moves[last].address === selected && <Verdict answer={answers[last]} left={state.half.includes(selected!)} />}
+          {score?.missed.filter((f) => f.address === selected).map((f) => <Card key={f.policyId + f.reason} finding={f} title={f.policy} />)}
+          {item && <Reading item={item} />}
+          {!score && items.length > 1 && (
+            <p className="step"><button className="link" onClick={() => go(-1)}>Previous</button><button className="link" onClick={() => go(1)}>Next device</button></p>
           )}
-          <section className="inspector" aria-live="polite">
-            {!score && hint && !hint.address && <p className="verdict clean">Nothing is broken any more. Apply the plan.</p>}
-            {last >= 0 && round.moves[last].address === selected && !score && <Verdict answer={answers[last]} left={half.includes(selected)} />}
-            {missed.map((f) => <Card key={f.policyId + f.reason} finding={f} title={f.policy} />)}
-            {!item && <p className="soft">{score && score.missed.length > 0 ? "Choose a red resource to see what was wrong." : "Choose a resource to read its settings."}</p>}
-            {item && (
-              <>
-                <h2>{item.address}</h2>
-                <pre tabIndex={0}><code>{item.settings ? settingLines(item.settings).join("\n") : "This resource will be deleted."}</code></pre>
-              </>
-            )}
-          </section>
-        </div>
-      </div>
-      {drag && inHand && (
-        <div className="piece ghost" style={{ left: drag.x, top: drag.y }} aria-hidden="true"><Icon rule={inHand.rule} />{inHand.name}</div>
+        </section>
       )}
+
+      {!score && (
+        <section className="dock" aria-label="Fixes">
+          <p>{!selected ? (flat ? "Choose a resource to read it." : <>Choose a device to fly to it<span className="wide">, or ride with W A S D</span>.</>) : answers.length === 0 ? "Is something wrong here? Click a fix to throw it at this device." : ""}</p>
+          <div className="sparks">
+            {pieces.map((p, i) => (
+              <button
+                key={p.rule}
+                className={hint?.rule === p.rule ? "spark target" : "spark"}
+                data-rule={p.rule}
+                title={p.fix}
+                onPointerDown={(e) => startDrag(p.rule, e)}
+                onPointerMove={moveDrag}
+                onPointerUp={endDrag}
+                onPointerCancel={() => setDrag(null)}
+                onClick={() => !dragged.current && place(p.rule, selected)}
+              >
+                <span className="orb"><Icon rule={p.rule} /></span>
+                {p.name}
+                {i < 9 && <kbd>{i + 1}</kbd>}
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
+      {drag && inHand && <div className="spark ghost" style={{ left: drag.x, top: drag.y }} aria-hidden="true"><span className="orb"><Icon rule={inHand.rule} /></span>{inHand.name}</div>}
     </div>
   );
 }
@@ -259,13 +271,34 @@ const Icon = ({ rule }: { rule: string }) => (
   <svg viewBox="0 0 24 24" aria-hidden="true"><path d={ruleIcons[rule] ?? "M5 5h14v14H5z"} /></svg>
 );
 
-// Verdict tells the player what the last piece did.
-function Verdict({ answer, left }: { answer: api.Answer; left: boolean }) {
-  if (!answer.correct) return <p className="verdict HIGH"><b>This piece does not belong here.</b> Read the settings again.</p>;
+// Reading shows a resource in plain words first, and as code for those who want it.
+function Reading({ item }: { item: api.LevelItem }) {
+  const found = clues(item);
   return (
     <>
-      {answer.findings.map((f) => <Card key={f.reason} finding={f} title="Repaired" good />)}
-      {left && <p className="verdict MEDIUM"><b>Something else is wrong with this resource.</b></p>}
+      <h2>{shortName(item)}</h2>
+      <p className="kind">{typeName(item.type)}{item.access && `, open to the internet: ${item.access}`}</p>
+      <ul className="clues">
+        {found.map((c, i) => <li key={i}>{c.meaning}<code>{c.setting}</code></li>)}
+        {found.length === 0 && <li>It only connects or names other things.</li>}
+      </ul>
+      {item.settings && (
+        <details key={item.address}>
+          <summary>All settings</summary>
+          <pre tabIndex={0}><code>{settingLines(item.settings).join("\n")}</code></pre>
+        </details>
+      )}
+    </>
+  );
+}
+
+// Verdict tells the player what the last fix did.
+function Verdict({ answer, left }: { answer: api.Answer; left: boolean }) {
+  if (!answer.correct) return <p className="verdict HIGH"><b>This fix does not help here.</b> Read the device again.</p>;
+  return (
+    <>
+      {answer.findings.map((f) => <Card key={f.reason} finding={f} title="It works again" good />)}
+      {left && <p className="verdict MEDIUM"><b>Something else is wrong with this device.</b></p>}
     </>
   );
 }
@@ -281,22 +314,19 @@ const Card = ({ finding, title, good }: { finding: api.Finding; title: string; g
 function Result({ score, won, onList, onAgain, onNext }: { score: api.Score; won: boolean } & Pick<RoundProps, "onList" | "onAgain" | "onNext">) {
   const left = score.total - score.fixed;
   const text =
-    score.mistakes === maxMistakes ? "Three wrong pieces. The release was stopped."
-    : score.total === 0 ? (score.mistakes === 0 ? "Right, this plan was safe from the start." : "This plan was safe from the start.")
-    : left === 0 ? "Everything is repaired, and the plan is live."
-    : `The plan went live with ${left} of ${score.total} problems. They are red on the map.`;
+    score.mistakes === maxMistakes ? "Three wrong fixes. The release was stopped."
+    : score.total === 0 ? (score.mistakes === 0 ? "Right, this system was safe from the start." : "This system was safe from the start.")
+    : left === 0 ? "The whole system has its light back."
+    : `The plan went live with ${left} of ${score.total} problems. Fly to the red devices to see them.`;
   return (
-    <div className="score" role="status">
-      <Warden worried={!won} />
-      <div>
-        <Stars count={score.stars} />
-        <p><b>{score.points} points.</b> {text}</p>
-        <p className="samples">
-          {score.stars < 3 && <button className={won ? "button" : "button main"} onClick={onAgain}>Try again</button>}
-          {onNext && <button className={won ? "button main" : "button"} onClick={onNext}>Next level</button>}
-          <button className="button" onClick={onList}>Back to all levels</button>
-        </p>
-      </div>
+    <div className="ending glass" role="status">
+      <Stars count={score.stars} />
+      <p><b>{score.points} points.</b> {text}</p>
+      <p className="samples">
+        {score.stars < 3 && <button className={won ? "glass" : "go"} onClick={onAgain}>Try again</button>}
+        {onNext && <button className={won ? "go" : "glass"} onClick={onNext}>Next level</button>}
+        <button className="glass" onClick={onList}>All levels</button>
+      </p>
     </div>
   );
 }
