@@ -3,16 +3,9 @@
   --brand: #12616b; --brand-soft: #e0eff0;
   --high: #c4312b; --medium: #a35c00; --low: #35658f; --ok: #1a7a4c;
   --code: #f0f4f5;
-  font: 16px/1.5 "Segoe UI", system-ui, sans-serif;
+  color-scheme: light;
+  font: 16px/1.5 "Inter Variable", system-ui, sans-serif;
   color: var(--text); background: var(--bg);
-}
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #0f181b; --card: #172327; --text: #e4edef; --soft: #9bb0b6; --line: #2a3a40;
-    --brand: #6cc3c9; --brand-soft: #1d3a3f;
-    --high: #ff8a80; --medium: #f2b45c; --low: #8fc1ea; --ok: #72d4a0;
-    --code: #111c20;
-  }
 }
 * { box-sizing: border-box; }
 body { margin: 0; }
