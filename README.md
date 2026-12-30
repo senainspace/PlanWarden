@@ -1,10 +1,15 @@
 # PlanWarden
 
-Checks a Terraform plan for unsafe AWS settings before it is applied. Every rule is a SQL query.
+See what a Terraform plan opens to the internet, before you apply it.
 
-![The report page with 11 problems, sorted by severity](docs/report.webp)
+![A map of the plan: red lines go from the internet to an open SSH port, a database and a public storage bucket](docs/report.webp)
 
-Terraform describes cloud resources in code and makes a plan before it changes anything. PlanWarden reads that plan and finds problems such as public storage, open ports and databases without encryption. It runs as a web app, or in the terminal so that it can stop a CI job.
+Terraform describes cloud resources in code and makes a plan before it changes anything. PlanWarden loads that plan into a SQL database, draws what the internet can reach, and finds problems such as public storage, open ports and databases without encryption.
+
+- **Map:** every resource in the plan, and which ones the internet can reach.
+- **Rules in SQL:** each problem shows the query that found it and how to fix it.
+- **Rule editor:** write your own query and run it on the plan in the browser.
+- **Terminal command:** the same check can stop a CI job.
 
 ## Run it
 
@@ -33,7 +38,9 @@ The exit code is 0 when the plan is clean, 1 when there are problems and 2 when 
 3. **Check:** `policy.go` runs every query in `policies/`. A query returns the resources that break its rule.
 4. **Show:** the terminal prints the report (`report.go`), or the web app shows it (`server.go` and `web/`).
 
-The web app keeps its results in a second SQLite file with two tables, `checks` and `findings` (`store.go`). The plan itself is never saved, because plans can contain passwords.
+The map uses a SQL view, `internet_access`, which collects open ports, public files and public addresses.
+
+The web app keeps its results in a second SQLite file with three tables, `checks`, `findings` and `items` (`store.go`). The plan itself is never saved, because plans can contain passwords.
 
 | Part | Built with |
 | --- | --- |
@@ -43,16 +50,23 @@ The web app keeps its results in a second SQLite file with two tables, `checks` 
 
 ## Rules
 
-Click a problem to see the query that found it.
+Click a resource or a problem to see what is wrong, the fix, and the query that found it.
 
-![A problem with its SQL rule open](docs/sql-rule.webp)
+![A problem with its fix and its SQL rule open](docs/sql-rule.webp)
 
-There are 11 rules, for security groups, databases, storage, disks, servers and IAM policies. To add one, put a `.sql` file in `policies/`. It returns two columns, address and reason:
+There are 11 rules, for security groups, databases, storage, disks, servers and IAM policies. To add one, try it in the editor first:
+
+![The rule editor with a query and its result](docs/editor.webp)
+
+`query.go` runs these queries on a copy of the plan in memory. They cannot change the saved results or open other files, and a query that takes longer than 3 seconds is stopped.
+
+Then put a `.sql` file in `policies/`. It returns two columns, address and reason. The `code` line is optional:
 
 ```sql
 -- name: Database is not encrypted
 -- severity: MEDIUM
 -- fix: Set storage_encrypted = true.
+-- code: storage_encrypted = true
 SELECT address, 'storage_encrypted is not true'
 FROM resources
 WHERE type = 'aws_db_instance'
@@ -67,6 +81,7 @@ WHERE type = 'aws_db_instance'
 | `GET /api/checks` | Lists the last 50 checks |
 | `GET /api/checks/{id}` | Returns one check with its findings |
 | `DELETE /api/checks/{id}` | Deletes a check |
+| `POST /api/query` | Runs a query from the editor on the plan in the request body |
 | `GET /api/rules` | Lists the rules with their SQL |
 
 ## Work on it
@@ -82,5 +97,6 @@ cd web && npm run build                       # updates web/dist, which Go packs
 
 - AWS only, with 11 rules. A clean result does not prove that a plan is safe.
 - It checks the plan, not what is already running in the cloud.
+- The map shows what a setting allows, for example a security group with an open port. It does not follow which server uses that group.
 - Values that Terraform only knows after apply are not in the plan, so they cannot be checked.
 - The web app has no login. It is meant to run on your own computer.

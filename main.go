@@ -7,6 +7,7 @@
 package main
 
 import (
+	"database/sql"
 	"embed"
 	"flag"
 	"fmt"
@@ -110,5 +111,37 @@ func checkPlan(name string, data []byte, policies []Policy) (Report, error) {
 	if err != nil {
 		return Report{}, err
 	}
-	return newReport(name, len(resources), len(policies), findings), nil
+	items, err := mapItems(db, resources)
+	if err != nil {
+		return Report{}, err
+	}
+	var checked int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM resources`).Scan(&checked); err != nil {
+		return Report{}, err
+	}
+	return newReport(name, checked, len(policies), findings, items), nil
+}
+
+// mapItems lists every resource, with what the internet can reach on it.
+func mapItems(db *sql.DB, resources []Resource) ([]Item, error) {
+	rows, err := db.Query(`SELECT address, group_concat(access, ', ') FROM internet_access GROUP BY address`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	access := map[string]string{}
+	for rows.Next() {
+		var address, text string
+		if err := rows.Scan(&address, &text); err != nil {
+			return nil, err
+		}
+		access[address] = text
+	}
+
+	var items []Item
+	for _, r := range resources {
+		items = append(items, Item{Address: r.Address, Type: r.Type, Action: r.Action, Access: access[r.Address]})
+	}
+	return items, rows.Err()
 }

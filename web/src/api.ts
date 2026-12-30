@@ -5,6 +5,7 @@ export interface Rule {
   name: string;
   severity: Severity;
   fix: string;
+  code?: string;
   query: string;
 }
 
@@ -15,6 +16,28 @@ export interface Finding {
   address: string;
   reason: string;
   fix: string;
+}
+
+export type Action = "create" | "update" | "replace" | "delete" | "keep";
+
+// Item is one resource on the map.
+export interface Item {
+  address: string;
+  type: string;
+  action: Action;
+  access?: string; // what the internet can reach, for example "port 22"
+}
+
+export interface QueryResult {
+  columns: string[];
+  rows: string[][];
+  more: boolean;
+}
+
+// Plan is a plan file that stays in the browser, so that the editor can use it.
+export interface Plan {
+  name: string;
+  text: string;
 }
 
 interface Counts {
@@ -33,6 +56,7 @@ export interface Report extends CheckSummary {
   resources: number;
   policies: number;
   findings: Finding[];
+  items: Item[];
 }
 
 // request sends a call to the Go server and turns an error answer into an exception.
@@ -54,11 +78,17 @@ export const getChecks = () => request<CheckSummary[]>("/api/checks");
 export const getCheck = (id: number) => request<Report>(`/api/checks/${id}`);
 export const deleteCheck = (id: number) => request<void>(`/api/checks/${id}`, { method: "DELETE" });
 
-export const checkPlan = (name: string, plan: Blob) =>
-  request<Report>(`/api/checks?name=${encodeURIComponent(name)}`, { method: "POST", body: plan });
+export const checkPlan = (plan: Plan) =>
+  request<Report>(`/api/checks?name=${encodeURIComponent(plan.name)}`, { method: "POST", body: plan.text });
 
-export async function checkSample(name: string): Promise<Report> {
+// The plan is already JSON text, so it is put into the body as it is.
+export const tryQuery = (sql: string, plan: Plan) =>
+  request<QueryResult>("/api/query", { method: "POST", body: `{"sql": ${JSON.stringify(sql)}, "plan": ${plan.text}}` });
+
+export const samples = ["risky_plan.json", "safe_plan.json"];
+
+export async function loadSample(name: string): Promise<Plan> {
   const response = await fetch(`/samples/${name}`);
   if (!response.ok) throw new Error("The sample plan could not be loaded.");
-  return checkPlan(name, await response.blob());
+  return { name, text: await response.text() };
 }

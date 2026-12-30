@@ -52,6 +52,7 @@ func serveCommand(args []string) error {
 func (s *server) routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/rules", s.listRules)
+	mux.HandleFunc("POST /api/query", s.tryQuery)
 	mux.HandleFunc("GET /api/checks", s.listChecks)
 	mux.HandleFunc("POST /api/checks", s.createCheck)
 	mux.HandleFunc("GET /api/checks/{id}", s.getCheck)
@@ -106,6 +107,24 @@ func (s *server) createCheck(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sendJSON(w, http.StatusCreated, report)
+}
+
+// tryQuery runs a query from the rule editor on the plan that is sent with it.
+func (s *server) tryQuery(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		SQL  string          `json:"sql"`
+		Plan json.RawMessage `json:"plan"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxPlanSize)).Decode(&body); err != nil {
+		sendMessage(w, http.StatusBadRequest, "the request is not valid JSON, or it is larger than 20 MB")
+		return
+	}
+	result, err := runQuery(r.Context(), body.Plan, body.SQL)
+	if err != nil {
+		sendMessage(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	sendJSON(w, http.StatusOK, result)
 }
 
 func (s *server) getCheck(w http.ResponseWriter, r *http.Request) {

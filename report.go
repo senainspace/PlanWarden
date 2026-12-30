@@ -19,6 +19,15 @@ type Report struct {
 	Medium    int       `json:"medium"`
 	Low       int       `json:"low"`
 	Findings  []Finding `json:"findings"`
+	Items     []Item    `json:"items"`
+}
+
+// Item is one resource on the map in the web app.
+type Item struct {
+	Address string `json:"address"`
+	Type    string `json:"type"`
+	Action  string `json:"action"`
+	Access  string `json:"access,omitempty"` // what the internet can reach, for example "port 22"
 }
 
 // writers holds one function per value of the -format option.
@@ -27,14 +36,16 @@ var writers = map[string]func(io.Writer, Report) error{
 	"json": writeJSON,
 }
 
-func newReport(plan string, resources, policies int, findings []Finding) Report {
+func newReport(plan string, resources, policies int, findings []Finding, items []Item) Report {
 	r := Report{
 		Plan:      plan,
 		Resources: resources,
 		Policies:  policies,
 		Findings:  []Finding{}, // so that JSON shows [] and not null
+		Items:     []Item{},
 	}
 	r.Findings = append(r.Findings, findings...)
+	r.Items = append(r.Items, items...)
 
 	// Most serious first. A stable sort keeps the order inside each severity.
 	slices.SortStableFunc(r.Findings, func(a, b Finding) int {

@@ -13,6 +13,7 @@ type Policy struct {
 	Name     string `json:"name"`
 	Severity string `json:"severity"`
 	Fix      string `json:"fix"`
+	Code     string `json:"code,omitempty"` // the fix as Terraform code, if one line can show it
 	Query    string `json:"query"`
 }
 
@@ -60,6 +61,7 @@ func parsePolicy(text string) (Policy, error) {
 		"-- name:":     &p.Name,
 		"-- severity:": &p.Severity,
 		"-- fix:":      &p.Fix,
+		"-- code:":     &p.Code,
 	}
 	for line := range strings.Lines(text) {
 		for key, field := range fields {

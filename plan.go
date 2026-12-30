@@ -6,11 +6,12 @@ import (
 	"fmt"
 )
 
-// Resource is one cloud resource as it will look after the plan is applied.
+// Resource is one cloud resource in the plan.
 type Resource struct {
 	Address string // for example "aws_s3_bucket.logs"
 	Type    string // for example "aws_s3_bucket"
-	Config  string // the resource's settings, as JSON text
+	Action  string // create, update, replace, delete or keep
+	Config  string // the settings after the plan is applied, as JSON text. Empty if it is deleted.
 }
 
 // planFile holds the parts of `terraform show -json` output that we need.
@@ -21,7 +22,8 @@ type planFile struct {
 		Mode    string `json:"mode"`
 		Type    string `json:"type"`
 		Change  struct {
-			After json.RawMessage `json:"after"`
+			Actions []string        `json:"actions"`
+			After   json.RawMessage `json:"after"`
 		} `json:"change"`
 	} `json:"resource_changes"`
 }
@@ -38,15 +40,28 @@ func readPlan(data []byte) ([]Resource, error) {
 
 	var resources []Resource
 	for _, rc := range plan.ResourceChanges {
-		// "data" entries are only read, and a null "after" means the resource is deleted.
-		if rc.Mode == "data" || len(rc.Change.After) == 0 || string(rc.Change.After) == "null" {
+		// "data" entries are only read, Terraform does not manage them.
+		if rc.Mode == "data" {
 			continue
 		}
-		resources = append(resources, Resource{
-			Address: rc.Address,
-			Type:    rc.Type,
-			Config:  string(rc.Change.After),
-		})
+		r := Resource{Address: rc.Address, Type: rc.Type, Action: actionName(rc.Change.Actions)}
+		if after := string(rc.Change.After); after != "null" {
+			r.Config = after
+		}
+		resources = append(resources, r)
 	}
 	return resources, nil
+}
+
+// actionName turns Terraform's list of actions into one word.
+// Terraform writes a replacement as two actions, "delete" and "create".
+func actionName(actions []string) string {
+	switch {
+	case len(actions) == 2:
+		return "replace"
+	case len(actions) == 1 && (actions[0] == "create" || actions[0] == "update" || actions[0] == "delete"):
+		return actions[0]
+	default:
+		return "keep"
+	}
 }

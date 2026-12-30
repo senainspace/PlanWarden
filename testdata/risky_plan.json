@@ -2,6 +2,33 @@
   "format_version": "1.2",
   "resource_changes": [
     {
+      "address": "aws_vpc.main",
+      "mode": "managed",
+      "type": "aws_vpc",
+      "change": {
+        "actions": [
+          "create"
+        ],
+        "after": {
+          "cidr_block": "10.0.0.0/16"
+        }
+      }
+    },
+    {
+      "address": "aws_lb.shop",
+      "mode": "managed",
+      "type": "aws_lb",
+      "change": {
+        "actions": [
+          "create"
+        ],
+        "after": {
+          "name": "shop",
+          "internal": false
+        }
+      }
+    },
+    {
       "address": "aws_security_group.web",
       "mode": "managed",
       "type": "aws_security_group",
@@ -157,6 +184,79 @@
         "after": {
           "name": "deploy",
           "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Effect\": \"Allow\", \"Action\": \"*\", \"Resource\": \"*\"}]}"
+        }
+      }
+    },
+    {
+      "address": "aws_s3_bucket.invoices",
+      "mode": "managed",
+      "type": "aws_s3_bucket",
+      "change": {
+        "actions": [
+          "no-op"
+        ],
+        "after": {
+          "bucket": "shop-invoices"
+        }
+      }
+    },
+    {
+      "address": "aws_s3_bucket.images",
+      "mode": "managed",
+      "type": "aws_s3_bucket",
+      "change": {
+        "actions": [
+          "create"
+        ],
+        "after": {
+          "bucket": "shop-images"
+        }
+      }
+    },
+    {
+      "address": "aws_lambda_function.resize_images",
+      "mode": "managed",
+      "type": "aws_lambda_function",
+      "change": {
+        "actions": [
+          "create"
+        ],
+        "after": {
+          "function_name": "resize-images",
+          "runtime": "nodejs22.x"
+        }
+      }
+    },
+    {
+      "address": "aws_iam_role.api",
+      "mode": "managed",
+      "type": "aws_iam_role",
+      "change": {
+        "actions": [
+          "create"
+        ],
+        "after": {
+          "name": "api"
+        }
+      }
+    },
+    {
+      "address": "aws_instance.worker",
+      "mode": "managed",
+      "type": "aws_instance",
+      "change": {
+        "actions": [
+          "delete",
+          "create"
+        ],
+        "after": {
+          "instance_type": "t3.small",
+          "associate_public_ip_address": false,
+          "metadata_options": [
+            {
+              "http_tokens": "required"
+            }
+          ]
         }
       }
     },

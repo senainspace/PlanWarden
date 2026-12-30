@@ -6,10 +6,14 @@ import (
 	_ "modernc.org/sqlite" // registers the "sqlite" driver
 )
 
-// schema creates the one table that holds the plan, and a view that helps the port rules.
+// schema creates the one table that holds the plan, and two views on top of it.
 //
-// Terraform can describe an open port in three ways. The view turns all of them into
-// the same shape: one row per rule and address. Protocol -1 means every port.
+// open_ports helps the port rules. Terraform can describe an open port in three ways, and
+// the view turns all of them into the same shape: one row per rule and address.
+// Protocol -1 means every port.
+//
+// internet_access lists what the whole internet can reach. The map in the web app shows it.
+// Being on this list is not always a problem: a web shop needs an open port 443.
 const schema = `
 CREATE TABLE resources (address TEXT, type TEXT, config TEXT);
 
@@ -45,6 +49,25 @@ SELECT address,
        CASE protocol WHEN '-1' THEN 65535 ELSE json_extract(body, '$.to_port')   END AS to_port
 FROM addresses
 WHERE cidr IS NOT NULL AND protocol IN ('tcp', '6', '-1');
+
+CREATE VIEW internet_access AS
+SELECT address,
+       CASE WHEN from_port = to_port                   THEN 'port ' || from_port
+            WHEN from_port = 0 AND to_port >= 65535    THEN 'every port'
+            ELSE 'ports ' || from_port || ' to ' || to_port
+       END AS access
+FROM open_ports
+WHERE cidr IN ('0.0.0.0/0', '::/0')
+UNION
+SELECT address, 'public files'
+FROM resources
+WHERE type = 'aws_s3_bucket_acl' AND json_extract(config, '$.acl') IN ('public-read', 'public-read-write')
+UNION
+SELECT address, 'public address'
+FROM resources
+WHERE (type = 'aws_db_instance' AND json_extract(config, '$.publicly_accessible') = 1)
+   OR (type = 'aws_instance'    AND json_extract(config, '$.associate_public_ip_address') = 1)
+   OR (type = 'aws_lb'          AND json_extract(config, '$.internal') = 0);
 `
 
 // openDB creates an in-memory database and fills it with the plan.
@@ -68,6 +91,9 @@ func fill(db *sql.DB, resources []Resource) error {
 		return err
 	}
 	for _, r := range resources {
+		if r.Config == "" {
+			continue // a deleted resource has no settings left to check
+		}
 		_, err := db.Exec(`INSERT INTO resources VALUES (?, ?, ?)`, r.Address, r.Type, r.Config)
 		if err != nil {
 			return err

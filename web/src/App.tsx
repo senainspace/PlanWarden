@@ -1,15 +1,33 @@
 import { useEffect, useState } from "react";
 import * as api from "./api";
+import { Editor } from "./Editor";
 import { History } from "./History";
 import { ReportView } from "./ReportView";
 import { RulesView } from "./RulesView";
 import { Upload } from "./Upload";
 
+type Page = "check" | "editor" | "rules";
+
+const pages: { key: Page; label: string }[] = [
+  { key: "check", label: "Check" },
+  { key: "editor", label: "Write a rule" },
+  { key: "rules", label: "Rules" },
+];
+
+const firstQuery = `-- Which databases will the plan create, and are they public?
+SELECT address,
+       json_extract(config, '$.engine') AS engine,
+       json_extract(config, '$.publicly_accessible') AS public
+FROM resources
+WHERE type = 'aws_db_instance';`;
+
 export function App() {
-  const [page, setPage] = useState<"check" | "rules">("check");
+  const [page, setPage] = useState<Page>("check");
   const [rules, setRules] = useState<api.Rule[]>([]);
   const [checks, setChecks] = useState<api.CheckSummary[]>([]);
   const [report, setReport] = useState<api.Report | null>(null);
+  const [plan, setPlan] = useState<api.Plan | null>(null); // the last checked plan, for the editor
+  const [query, setQuery] = useState(firstQuery);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
@@ -33,52 +51,70 @@ export function App() {
     });
   }, []);
 
-  const check = (start: () => Promise<api.Report>) =>
+  const go = (next: Page) => {
+    setPage(next);
+    setError("");
+    window.scrollTo(0, 0);
+  };
+
+  const check = (load: () => Promise<api.Plan>) =>
     run(async () => {
-      setReport(await start());
+      const next = await load();
+      setReport(await api.checkPlan(next));
+      setPlan(next);
       setChecks(await api.getChecks());
+      window.scrollTo(0, 0);
     });
 
-  const open = (id: number) => run(async () => setReport(await api.getCheck(id)));
+  const open = (id: number) =>
+    run(async () => {
+      setReport(await api.getCheck(id));
+      window.scrollTo(0, 0);
+    });
 
   const remove = (id: number) =>
     run(async () => {
       await api.deleteCheck(id);
-      if (report?.id === id) setReport(null);
       setChecks(await api.getChecks());
     });
+
+  const edit = (rule: api.Rule) => {
+    setQuery(rule.query.trim());
+    go("editor");
+  };
 
   return (
     <>
       <header className="top">
-        <button className="brand" onClick={() => { setPage("check"); setReport(null); }}>
-          <img src="/icon.svg" alt="" width="28" height="28" />
+        <button className="brand" onClick={() => { go("check"); setReport(null); }}>
+          <img src="/icon.svg" alt="" width="30" height="30" />
           PlanWarden
         </button>
         <nav>
-          <button aria-current={page === "check" ? "page" : undefined} onClick={() => setPage("check")}>Check</button>
-          <button aria-current={page === "rules" ? "page" : undefined} onClick={() => setPage("rules")}>
-            Rules <span className="soft">{rules.length || ""}</span>
-          </button>
+          {pages.map((p) => (
+            <button key={p.key} aria-current={page === p.key ? "page" : undefined} onClick={() => go(p.key)}>{p.label}</button>
+          ))}
         </nav>
       </header>
 
-      {error && <p className="error" role="alert">{error}</p>}
-
-      {page === "rules" ? (
-        <RulesView rules={rules} />
-      ) : (
-        <div className="columns">
-          <main>
-            {report ? (
-              <ReportView key={report.id} report={report} rules={rules} onNew={() => setReport(null)} />
-            ) : (
-              <Upload busy={busy} onFile={(f) => check(() => api.checkPlan(f.name, f))} onSample={(n) => check(() => api.checkSample(n))} />
-            )}
-          </main>
-          <History checks={checks} current={report?.id} onOpen={open} onDelete={remove} />
-        </div>
-      )}
+      <main>
+        {error && <p className="error" role="alert">{error}</p>}
+        {page === "rules" && <RulesView rules={rules} onEdit={edit} />}
+        {page === "editor" && <Editor rules={rules} plan={plan} query={query} onQuery={setQuery} />}
+        {page === "check" && report && (
+          <ReportView key={report.id} report={report} rules={rules} onNew={() => setReport(null)} onEdit={edit} />
+        )}
+        {page === "check" && !report && (
+          <>
+            <Upload
+              busy={busy}
+              onFile={(f) => check(async () => ({ name: f.name, text: await f.text() }))}
+              onSample={(name) => check(() => api.loadSample(name))}
+            />
+            <History checks={checks} onOpen={open} onDelete={remove} />
+          </>
+        )}
+      </main>
     </>
   );
 }
