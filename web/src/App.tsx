@@ -4,6 +4,7 @@ import { Editor } from "./Editor";
 import { History } from "./History";
 import { ReportView } from "./ReportView";
 import { RulesView } from "./RulesView";
+import { Samples } from "./Samples";
 import { Upload } from "./Upload";
 
 type Page = "check" | "editor" | "rules";
@@ -24,6 +25,7 @@ WHERE type = 'aws_db_instance';`;
 export function App() {
   const [page, setPage] = useState<Page>("check");
   const [rules, setRules] = useState<api.Rule[]>([]);
+  const [samples, setSamples] = useState<api.Sample[]>([]);
   const [checks, setChecks] = useState<api.CheckSummary[]>([]);
   const [report, setReport] = useState<api.Report | null>(null);
   const [plan, setPlan] = useState<api.Plan | null>(null); // the last checked plan, for the editor
@@ -47,6 +49,7 @@ export function App() {
   useEffect(() => {
     run(async () => {
       setRules(await api.getRules());
+      setSamples(await api.getSamples());
       setChecks(await api.getChecks());
     });
   }, []);
@@ -100,7 +103,7 @@ export function App() {
       <main>
         {error && <p className="error" role="alert">{error}</p>}
         {page === "rules" && <RulesView rules={rules} onEdit={edit} />}
-        {page === "editor" && <Editor rules={rules} plan={plan} query={query} onQuery={setQuery} />}
+        {page === "editor" && <Editor rules={rules} samples={samples} plan={plan} query={query} onQuery={setQuery} />}
         {page === "check" && report && (
           <ReportView key={report.id} report={report} rules={rules} onNew={() => setReport(null)} onEdit={edit} />
         )}
@@ -109,8 +112,9 @@ export function App() {
             <Upload
               busy={busy}
               onFile={(f) => check(async () => ({ name: f.name, text: await f.text() }))}
-              onSample={(name) => check(() => api.loadSample(name))}
+              onSample={(id) => check(() => api.loadSample(id))}
             />
+            <Samples samples={samples} busy={busy} onTry={(id) => check(() => api.loadSample(id))} />
             <History checks={checks} onOpen={open} onDelete={remove} />
           </>
         )}

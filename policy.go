@@ -57,19 +57,12 @@ func readPolicies(folder fs.FS) ([]Policy, error) {
 // parsePolicy reads the "-- key: value" lines at the top of a rule.
 func parsePolicy(text string) (Policy, error) {
 	p := Policy{Query: text}
-	fields := map[string]*string{
+	readHeader(text, map[string]*string{
 		"-- name:":     &p.Name,
 		"-- severity:": &p.Severity,
 		"-- fix:":      &p.Fix,
 		"-- code:":     &p.Code,
-	}
-	for line := range strings.Lines(text) {
-		for key, field := range fields {
-			if value, ok := strings.CutPrefix(line, key); ok {
-				*field = strings.TrimSpace(value)
-			}
-		}
-	}
+	})
 	if p.Name == "" || p.Fix == "" {
 		return p, fmt.Errorf("needs a \"-- name:\" and a \"-- fix:\" line")
 	}

@@ -8,12 +8,13 @@ Terraform describes cloud resources in code and makes a plan before it changes a
 
 - **Map:** every resource in the plan, and which ones the internet can reach.
 - **Rules in SQL:** each problem shows the query that found it and how to fix it.
+- **Example plans:** 37 small AWS projects to try, with search and filters.
 - **Rule editor:** write your own query and run it on the plan in the browser.
 - **Terminal command:** the same check can stop a CI job.
 
 ## Run it
 
-You need Go. No cloud account is needed, the app has sample plans.
+You need Go. No cloud account is needed, the app has example plans.
 
 ```
 go run . serve
@@ -73,6 +74,12 @@ WHERE type = 'aws_db_instance'
   AND COALESCE(json_extract(config, '$.storage_encrypted'), 0) = 0;
 ```
 
+## Example plans
+
+![The list of example plans with a search field and filters](docs/samples.webp)
+
+Each folder in `samples/` has a Terraform file and the plan that Terraform 1.17 made from it, without an AWS account. They cover single mistakes, safe setups, whole systems, changes and deletions. For the examples that change something, the existing resources are made up. The tests check the number of problems in every example.
+
 ## API
 
 | Request | What it does |
@@ -82,6 +89,7 @@ WHERE type = 'aws_db_instance'
 | `GET /api/checks/{id}` | Returns one check with its findings |
 | `DELETE /api/checks/{id}` | Deletes a check |
 | `POST /api/query` | Runs a query from the editor on the plan in the request body |
+| `GET /api/samples` | Lists the example plans with their results |
 | `GET /api/rules` | Lists the rules with their SQL |
 
 ## Work on it

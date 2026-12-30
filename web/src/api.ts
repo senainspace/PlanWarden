@@ -40,7 +40,7 @@ export interface Plan {
   text: string;
 }
 
-interface Counts {
+export interface Counts {
   high: number;
   medium: number;
   low: number;
@@ -50,6 +50,15 @@ export interface CheckSummary extends Counts {
   id: number;
   createdAt: string;
   plan: string;
+}
+
+// Sample is one example plan that comes with PlanWarden.
+export interface Sample extends Counts {
+  id: string;
+  title: string;
+  area: string;
+  about: string;
+  resources: number;
 }
 
 export interface Report extends CheckSummary {
@@ -85,10 +94,12 @@ export const checkPlan = (plan: Plan) =>
 export const tryQuery = (sql: string, plan: Plan) =>
   request<QueryResult>("/api/query", { method: "POST", body: `{"sql": ${JSON.stringify(sql)}, "plan": ${plan.text}}` });
 
-export const samples = ["risky_plan.json", "safe_plan.json"];
+export const getSamples = () => request<Sample[]>("/api/samples");
 
-export async function loadSample(name: string): Promise<Plan> {
-  const response = await fetch(`/samples/${name}`);
+export const sampleName = (id: string) => `${id}.json`;
+
+export async function loadSample(id: string): Promise<Plan> {
+  const response = await fetch(`/samples/${id}/plan.json`);
   if (!response.ok) throw new Error("The sample plan could not be loaded.");
-  return { name, text: await response.text() };
+  return { name: sampleName(id), text: await response.text() };
 }

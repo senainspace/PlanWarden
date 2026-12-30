@@ -66,6 +66,20 @@ section + section, .map + *, .panel + section { margin-top: 48px; }
 .delete { width: 40px; height: 40px; background: none; border: 0; border-radius: 8px; font-size: 20px; color: var(--soft); }
 .delete:hover { color: var(--high); }
 
+/* Examples */
+#samples { scroll-margin-top: 24px; }
+.search { display: flex; flex-wrap: wrap; gap: 10px; margin: 16px 0 12px; }
+.search input, .search select { height: 44px; padding: 0 14px; border: 1px solid var(--line); border-radius: 9px; background: var(--card); color: inherit; font: inherit; }
+.search input { flex: 1 1 260px; }
+.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 14px; margin-top: 18px; }
+.card { display: grid; grid-template-rows: auto 1fr auto auto; gap: 6px; width: 100%; height: 100%; padding: 16px 18px; text-align: left; background: var(--card); border: 1px solid var(--line); border-radius: 12px; }
+.card:hover:enabled { border-color: var(--brand); }
+.card:hover:enabled .name { color: var(--brand); }
+.card .about { color: var(--soft); font-size: 15px; }
+.card .bar { margin-top: 8px; height: 6px; }
+.none { margin-top: 18px; }
+.card .foot { display: flex; justify-content: space-between; gap: 12px; font-size: 14px; }
+
 /* Severity */
 .bar { display: flex; gap: 3px; height: 8px; }
 .fill { flex-grow: 1; border-radius: 4px; }

@@ -14,9 +14,9 @@ import (
 	"time"
 )
 
-// The built React app and the sample plans are packed into the program.
+// The built React app is packed into the program.
 //
-//go:embed web/dist testdata
+//go:embed web/dist
 var webFiles embed.FS
 
 const maxPlanSize = 20 << 20 // 20 MB
@@ -24,6 +24,7 @@ const maxPlanSize = 20 << 20 // 20 MB
 type server struct {
 	store    *Store
 	policies []Policy
+	samples  []Sample
 }
 
 func serveCommand(args []string) error {
@@ -37,13 +38,17 @@ func serveCommand(args []string) error {
 	if err != nil {
 		return err
 	}
+	samples, err := loadSamples(policies)
+	if err != nil {
+		return err
+	}
 	store, err := openStore(*dbPath)
 	if err != nil {
 		return err
 	}
 	defer store.db.Close()
 
-	app := &server{store: store, policies: policies}
+	app := &server{store: store, policies: policies, samples: samples}
 	httpServer := &http.Server{Addr: *addr, Handler: app.routes(), ReadHeaderTimeout: 5 * time.Second}
 	fmt.Printf("PlanWarden is running on http://%s\n", *addr)
 	return httpServer.ListenAndServe()
@@ -52,20 +57,21 @@ func serveCommand(args []string) error {
 func (s *server) routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/rules", s.listRules)
+	mux.HandleFunc("GET /api/samples", s.listSamples)
 	mux.HandleFunc("POST /api/query", s.tryQuery)
 	mux.HandleFunc("GET /api/checks", s.listChecks)
 	mux.HandleFunc("POST /api/checks", s.createCheck)
 	mux.HandleFunc("GET /api/checks/{id}", s.getCheck)
 	mux.HandleFunc("DELETE /api/checks/{id}", s.deleteCheck)
-	mux.Handle("GET /samples/", http.StripPrefix("/samples/", http.FileServerFS(subFolder("testdata"))))
-	mux.Handle("GET /", http.FileServerFS(subFolder("web/dist")))
+	mux.Handle("GET /samples/", http.FileServerFS(sampleFiles))
+	mux.Handle("GET /", http.FileServerFS(webFolder()))
 
 	// Stops other websites from sending changes to this server through the user's browser.
 	return http.NewCrossOriginProtection().Handler(mux)
 }
 
-func subFolder(name string) fs.FS {
-	folder, err := fs.Sub(webFiles, name)
+func webFolder() fs.FS {
+	folder, err := fs.Sub(webFiles, "web/dist")
 	if err != nil {
 		panic(err) // only possible if the folder name above is wrong
 	}
@@ -74,6 +80,10 @@ func subFolder(name string) fs.FS {
 
 func (s *server) listRules(w http.ResponseWriter, r *http.Request) {
 	sendJSON(w, http.StatusOK, s.policies)
+}
+
+func (s *server) listSamples(w http.ResponseWriter, r *http.Request) {
+	sendJSON(w, http.StatusOK, s.samples)
 }
 
 func (s *server) listChecks(w http.ResponseWriter, r *http.Request) {

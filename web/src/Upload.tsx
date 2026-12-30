@@ -3,7 +3,7 @@ import { useState } from "react";
 interface Props {
   busy: boolean;
   onFile: (file: File) => void;
-  onSample: (name: string) => void;
+  onSample: (id: string) => void;
 }
 
 export function Upload({ busy, onFile, onSample }: Props) {
@@ -18,8 +18,8 @@ export function Upload({ busy, onFile, onSample }: Props) {
           unsafe AWS settings with rules written in SQL.
         </p>
         <p className="samples">
-          <button className="button main" disabled={busy} onClick={() => onSample("risky_plan.json")}>Try a risky plan</button>
-          <button className="button" disabled={busy} onClick={() => onSample("safe_plan.json")}>Try a safe plan</button>
+          <button className="button main" disabled={busy} onClick={() => onSample("shop-risky")}>Try a risky plan</button>
+          <button className="button" onClick={() => document.getElementById("samples")?.scrollIntoView({ behavior: "smooth" })}>Browse the examples</button>
         </p>
       </div>
 

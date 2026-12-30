@@ -1,17 +1,20 @@
 import { useEffect, useState } from "react";
-import { loadSample, samples, tryQuery, type Plan, type QueryResult, type Rule } from "./api";
+import { loadSample, sampleName, tryQuery, type Plan, type QueryResult, type Rule, type Sample } from "./api";
 import { highlight } from "./Sql";
 
 interface Props {
   rules: Rule[];
+  samples: Sample[];
   plan: Plan | null; // the last checked plan
   query: string;
   onQuery: (query: string) => void;
 }
 
-export function Editor({ rules, plan, query, onQuery }: Props) {
-  const own = plan && !samples.includes(plan.name) ? plan : null;
-  const [name, setName] = useState(plan?.name ?? samples[0]);
+export function Editor({ rules, samples, plan, query, onQuery }: Props) {
+  // "" stands for the user's own file, everything else is the id of a sample.
+  const checked = samples.find((s) => sampleName(s.id) === plan?.name);
+  const own = checked ? null : plan;
+  const [choice, setChoice] = useState(checked?.id ?? (own ? "" : "shop-risky"));
   const [result, setResult] = useState<QueryResult | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -20,7 +23,7 @@ export function Editor({ rules, plan, query, onQuery }: Props) {
     setBusy(true);
     setError("");
     try {
-      setResult(await tryQuery(query, own?.name === name ? own : await loadSample(name)));
+      setResult(await tryQuery(query, choice === "" && own ? own : await loadSample(choice)));
     } catch (e) {
       setResult(null);
       setError(e instanceof Error ? e.message : String(e));
@@ -30,7 +33,7 @@ export function Editor({ rules, plan, query, onQuery }: Props) {
   }
 
   // Shows a result right away, and again when another plan is chosen.
-  useEffect(() => { run(); }, [name]);
+  useEffect(() => { run(); }, [choice]);
 
   return (
     <>
@@ -41,9 +44,9 @@ export function Editor({ rules, plan, query, onQuery }: Props) {
         <section className="panel">
           <div className="tools">
             <label>Plan
-              <select value={name} onChange={(e) => setName(e.target.value)}>
-                {own && <option>{own.name}</option>}
-                {samples.map((s) => <option key={s}>{s}</option>)}
+              <select value={choice} onChange={(e) => setChoice(e.target.value)}>
+                {own && <option value="">{own.name}</option>}
+                {samples.map((s) => <option key={s.id} value={s.id}>{s.title}</option>)}
               </select>
             </label>
             <label>Start from

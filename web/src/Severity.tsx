@@ -1,10 +1,4 @@
-import type { Severity } from "./api";
-
-export interface Counts {
-  high: number;
-  medium: number;
-  low: number;
-}
+import type { Counts, Severity } from "./api";
 
 export const levels: { key: Severity; label: string; count: (c: Counts) => number }[] = [
   { key: "HIGH", label: "High", count: (c) => c.high },
