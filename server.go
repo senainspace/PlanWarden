@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"log"
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
 )
@@ -25,6 +26,7 @@ type server struct {
 	store    *Store
 	policies []Policy
 	samples  []Sample
+	levels   []Level
 }
 
 func serveCommand(args []string) error {
@@ -42,13 +44,17 @@ func serveCommand(args []string) error {
 	if err != nil {
 		return err
 	}
+	levels, err := loadLevels(policies)
+	if err != nil {
+		return err
+	}
 	store, err := openStore(*dbPath)
 	if err != nil {
 		return err
 	}
 	defer store.db.Close()
 
-	app := &server{store: store, policies: policies, samples: samples}
+	app := &server{store: store, policies: policies, samples: samples, levels: levels}
 	httpServer := &http.Server{Addr: *addr, Handler: app.routes(), ReadHeaderTimeout: 5 * time.Second}
 	fmt.Printf("PlanWarden is running on http://%s\n", *addr)
 	return httpServer.ListenAndServe()
@@ -58,6 +64,11 @@ func (s *server) routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/rules", s.listRules)
 	mux.HandleFunc("GET /api/samples", s.listSamples)
+	mux.HandleFunc("GET /api/levels", s.listLevels)
+	mux.HandleFunc("GET /api/levels/{id}", s.getLevel)
+	mux.HandleFunc("POST /api/levels/{id}/move", s.move)
+	mux.HandleFunc("POST /api/levels/{id}/hint", s.hint)
+	mux.HandleFunc("POST /api/levels/{id}/finish", s.finishLevel)
 	mux.HandleFunc("POST /api/query", s.tryQuery)
 	mux.HandleFunc("GET /api/checks", s.listChecks)
 	mux.HandleFunc("POST /api/checks", s.createCheck)
@@ -160,6 +171,102 @@ func (s *server) deleteCheck(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// listLevels sends every level with the best result so far.
+func (s *server) listLevels(w http.ResponseWriter, r *http.Request) {
+	best, err := s.store.BestScores()
+	if err != nil {
+		sendError(w, err)
+		return
+	}
+	type entry struct {
+		Level
+		Played bool `json:"played"`
+		Stars  int  `json:"stars"`
+		Points int  `json:"points"`
+	}
+	list := []entry{}
+	for _, l := range s.levels {
+		score, played := best[l.ID]
+		list = append(list, entry{Level: l, Played: played, Stars: score.Stars, Points: score.Points})
+	}
+	sendJSON(w, http.StatusOK, list)
+}
+
+func (s *server) getLevel(w http.ResponseWriter, r *http.Request) {
+	level, ok := s.findLevel(w, r)
+	if !ok {
+		return
+	}
+	sendJSON(w, http.StatusOK, struct {
+		Level
+		Items  []LevelItem `json:"items"`
+		Pieces []Piece     `json:"pieces"`
+	}{level, level.items, level.pieces})
+}
+
+func (s *server) move(w http.ResponseWriter, r *http.Request) {
+	level, ok := s.findLevel(w, r)
+	if !ok {
+		return
+	}
+	var move Move
+	if !readJSON(w, r, &move) {
+		return
+	}
+	if !slices.ContainsFunc(level.items, func(i LevelItem) bool { return i.Address == move.Address }) {
+		sendMessage(w, http.StatusBadRequest, "this resource is not in the level")
+		return
+	}
+	sendJSON(w, http.StatusOK, level.answer(move))
+}
+
+func (s *server) hint(w http.ResponseWriter, r *http.Request) {
+	level, ok := s.findLevel(w, r)
+	if !ok {
+		return
+	}
+	var round Round
+	if !readJSON(w, r, &round) {
+		return
+	}
+	sendJSON(w, http.StatusOK, level.hint(round.Moves))
+}
+
+func (s *server) finishLevel(w http.ResponseWriter, r *http.Request) {
+	level, ok := s.findLevel(w, r)
+	if !ok {
+		return
+	}
+	var round Round
+	if !readJSON(w, r, &round) {
+		return
+	}
+	score := level.score(round)
+	if err := s.store.SaveScore(score); err != nil {
+		sendError(w, err)
+		return
+	}
+	sendJSON(w, http.StatusOK, score)
+}
+
+func (s *server) findLevel(w http.ResponseWriter, r *http.Request) (Level, bool) {
+	i := slices.IndexFunc(s.levels, func(l Level) bool { return l.ID == r.PathValue("id") })
+	if i < 0 {
+		sendMessage(w, http.StatusNotFound, "level not found")
+		return Level{}, false
+	}
+	return s.levels[i], true
+}
+
+// readJSON reads a small JSON body into value.
+func readJSON(w http.ResponseWriter, r *http.Request, value any) bool {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 100_000)).Decode(value); err != nil {
+		sendMessage(w, http.StatusBadRequest, "the request is not valid JSON")
+		return false
+	}
+	return true
 }
 
 func readID(w http.ResponseWriter, r *http.Request) (int64, bool) {

@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Warden } from "./Warden";
 
 interface Props {
   busy: boolean;
@@ -10,20 +11,23 @@ export function Upload({ busy, onFile, onSample }: Props) {
   const [over, setOver] = useState(false);
 
   return (
-    <section className="start">
-      <div>
-        <h1>See what your Terraform plan opens to the internet</h1>
-        <p className="lead">
-          PlanWarden reads a plan before you apply it. It draws what the internet can reach, and finds
-          unsafe AWS settings with rules written in SQL.
-        </p>
-        <p className="samples">
-          <button className="button main" disabled={busy} onClick={() => onSample("shop-risky")}>Try a risky plan</button>
-          <button className="button" onClick={() => document.getElementById("samples")?.scrollIntoView({ behavior: "smooth" })}>Browse the examples</button>
-        </p>
-      </div>
+    <>
+      <section className="hero start">
+        <div>
+          <h1>See the risk <em>before you apply</em></h1>
+          <p className="lead">
+            PlanWarden reads a Terraform plan, draws what the internet can reach, and finds
+            unsafe AWS settings with rules written in SQL.
+          </p>
+          <p className="samples">
+            <button className="button main" disabled={busy} onClick={() => onSample("shop-risky")}>Try a risky plan</button>
+            <button className="button" onClick={() => document.getElementById("samples")?.scrollIntoView({ behavior: "smooth" })}>Browse the examples</button>
+          </p>
+        </div>
+        <Warden worried />
+      </section>
 
-      <div>
+      <section>
         <label
           className={over ? "drop over" : "drop"}
           onDragOver={(e) => { e.preventDefault(); setOver(true); }}
@@ -49,7 +53,7 @@ export function Upload({ busy, onFile, onSample }: Props) {
           <code>terraform plan -out plan.out{"\n"}terraform show -json plan.out &gt; plan.json</code>
         </label>
         <p className="soft small">Plans can contain passwords, so the file is not saved. Only the results are.</p>
-      </div>
-    </section>
+      </section>
+    </>
   );
 }

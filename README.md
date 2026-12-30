@@ -10,6 +10,7 @@ Terraform describes cloud resources in code and makes a plan before it changes a
 - **Rules in SQL:** each problem shows the query that found it and how to fix it.
 - **Example plans:** 37 small AWS projects to try, with search and filters.
 - **Rule editor:** write your own query and run it on the plan in the browser.
+- **Game:** repair unsafe plans by dragging the right fix onto the right resource.
 - **Terminal command:** the same check can stop a CI job.
 
 ## Run it
@@ -41,7 +42,7 @@ The exit code is 0 when the plan is clean, 1 when there are problems and 2 when 
 
 The map uses a SQL view, `internet_access`, which collects open ports, public files and public addresses.
 
-The web app keeps its results in a second SQLite file with three tables, `checks`, `findings` and `items` (`store.go`). The plan itself is never saved, because plans can contain passwords.
+The web app keeps its results in a second SQLite file with four tables, `checks`, `findings`, `items` and `scores` (`store.go`). The plan itself is never saved, because plans can contain passwords.
 
 | Part | Built with |
 | --- | --- |
@@ -80,6 +81,12 @@ WHERE type = 'aws_db_instance'
 
 Each folder in `samples/` has a Terraform file and the plan that Terraform 1.17 made from it, without an AWS account. They cover single mistakes, safe setups, whole systems, changes and deletions. For the examples that change something, the existing resources are made up. The tests check the number of problems in every example.
 
+## Game
+
+![A dark map of a plan, where repaired resources light up and a fix is dragged onto an open database port](docs/game.webp)
+
+The "Play" page has 12 levels made from the example plans. Read the settings of a resource, drag the right fix onto it, and apply the plan when you think it is safe. Some levels have nothing to repair. The answers come from the same SQL rules, and they stay on the server until a piece is placed (`game.go`).
+
 ## API
 
 | Request | What it does |
@@ -91,6 +98,11 @@ Each folder in `samples/` has a Terraform file and the plan that Terraform 1.17 
 | `POST /api/query` | Runs a query from the editor on the plan in the request body |
 | `GET /api/samples` | Lists the example plans with their results |
 | `GET /api/rules` | Lists the rules with their SQL |
+| `GET /api/levels` | Lists the levels of the game with the best scores |
+| `GET /api/levels/{id}` | Returns the resources and the pieces of a level |
+| `POST /api/levels/{id}/move` | Checks if a piece belongs on a resource |
+| `POST /api/levels/{id}/hint` | Returns a move that is still missing |
+| `POST /api/levels/{id}/finish` | Counts the points and saves the best score |
 
 ## Work on it
 

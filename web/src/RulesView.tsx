@@ -5,8 +5,12 @@ import { Sql } from "./Sql";
 export function RulesView({ rules, onEdit }: { rules: Rule[]; onEdit: (rule: Rule) => void }) {
   return (
     <>
-      <h1>Rules</h1>
-      <p className="lead">Each rule is one .sql file. It returns a row for every resource that breaks it.</p>
+      <section className="hero">
+        <div>
+          <h1>Rules</h1>
+          <p className="lead">Each rule is one .sql file. It returns a row for every resource that breaks it.</p>
+        </div>
+      </section>
       <ul className="panel findings">
         {rules.map((r) => (
           <li key={r.id}>

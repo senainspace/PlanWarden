@@ -37,8 +37,12 @@ export function Editor({ rules, samples, plan, query, onQuery }: Props) {
 
   return (
     <>
-      <h1>Write a rule</h1>
-      <p className="lead">The plan is a SQL table. Ask it a question and see the answer, before you save the query as a rule.</p>
+      <section className="hero">
+        <div>
+          <h1>Write a rule</h1>
+          <p className="lead">The plan is a SQL table. Ask it a question and see the answer, before you save the query as a rule.</p>
+        </div>
+      </section>
 
       <div className="editor">
         <section className="panel">

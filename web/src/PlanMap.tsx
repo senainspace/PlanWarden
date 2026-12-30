@@ -15,6 +15,20 @@ const actions = { create: "new", update: "changed", replace: "replaced", delete:
 const words: Record<string, string> = { db: "database", lb: "load balancer", s3: "S3", vpc: "VPC", iam: "IAM", ebs: "EBS", acl: "access list" };
 const most = 8; // resources shown per group before "Show all"
 
+export const ruleIcons: Record<string, string> = {
+  admin_policy: groups[2].icon,
+  database_deletion: "M12 3l8 3v6c0 5-4 8-8 9c-4-1-8-4-8-9V6zM9 12l2 2l4-4",
+  database_no_backup: "M4 12a8 8 0 1 1 3 6M4 20v-5h5M12 8v4l3 2",
+  database_public: "M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18M3 12h18M5 5l14 14",
+  database_unencrypted: "M6 11h12v9H6zM9 11V7a3 3 0 0 1 6 0v4",
+  disk_unencrypted: "M6 11h12v9H6zM9 11V7a3 3 0 0 1 6 0v4",
+  open_admin_port: "M6 21V4h12v17M3 21h18M14 12h.01",
+  open_database_port: "M6 21V4h12v17M3 21h18M14 12h.01",
+  server_metadata: "M4 7h16v3a2 2 0 0 0 0 4v3H4v-3a2 2 0 0 0 0-4z",
+  storage_block_off: "M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18M6 6l12 12",
+  storage_public: groups[1].icon,
+};
+
 const groupOf = (item: Item) => groups.find((g) => g.types.test(item.type))!;
 const typeName = (type: string) => type.replace(/^aws_/, "").split("_").map((w) => words[w] ?? w).join(" ");
 const shortName = (item: Item) => item.address.slice(item.address.lastIndexOf(item.type + ".") + item.type.length + 1);
@@ -24,17 +38,25 @@ interface Props {
   findings: Finding[]; // sorted, the most serious first
   selected: string | null;
   onSelect: (address: string | null) => void;
+  game?: boolean; // every resource can be selected, and the order gives nothing away
+  lit?: string[]; // resources that are repaired
+  half?: string[]; // resources that need one more piece
+  target?: string | null; // the resource under the dragged piece, or the one from a hint
 }
 
-export function PlanMap({ items, findings, selected, onSelect }: Props) {
+export function PlanMap({ items, findings, selected, onSelect, game = false, lit = [], half = [], target }: Props) {
   const [all, setAll] = useState(false);
   const problems = (item: Item) => findings.filter((f) => f.address === item.address);
   const byProblems = (a: Item, b: Item) => problems(b).length - problems(a).length;
 
+  const stateOf = (item: Item) =>
+    [lit.includes(item.address) && "lit", half.includes(item.address) && "half", target === item.address && "target"].filter(Boolean).join(" ");
+
   const open = items.filter((i) => i.access);
   const inside = groups
-    .map((g) => ({ ...g, items: items.filter((i) => !i.access && groupOf(i) === g).sort(byProblems) }))
+    .map((g) => ({ ...g, items: items.filter((i) => !i.access && groupOf(i) === g) }))
     .filter((g) => g.items.length > 0);
+  if (!game) inside.forEach((g) => g.items.sort(byProblems));
 
   const node = (item: Item) => {
     const found = problems(item);
@@ -42,10 +64,11 @@ export function PlanMap({ items, findings, selected, onSelect }: Props) {
     return (
       <button
         key={item.address}
-        className={`node ${worst ?? ""} ${item.action}`}
+        className={`node ${worst ?? ""} ${item.action} ${stateOf(item)}`}
+        data-address={item.address}
         title={item.address}
         aria-pressed={selected === item.address}
-        disabled={found.length === 0}
+        disabled={!game && found.length === 0}
         onClick={() => onSelect(selected === item.address ? null : item.address)}
       >
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d={groupOf(item).icon} /></svg>
@@ -75,13 +98,13 @@ export function PlanMap({ items, findings, selected, onSelect }: Props) {
               {open.map((item, i) => {
                 const from = open.length * 5;
                 const to = i * 10 + 5;
-                return <path key={item.address} className={problems(item)[0]?.severity} d={`M0 ${from}C55 ${from} 45 ${to} 100 ${to}`} />;
+                return <path key={item.address} className={`${problems(item)[0]?.severity ?? ""} ${stateOf(item)}`} d={`M0 ${from}C55 ${from} 45 ${to} 100 ${to}`} />;
               })}
             </svg>
             <ul>
               {open.map((item) => (
                 <li key={item.address}>
-                  <span className={`access ${problems(item)[0]?.severity ?? ""}`}>{item.access}</span>
+                  <span className={`access ${problems(item)[0]?.severity ?? ""} ${stateOf(item)}`}>{item.access}</span>
                   {node(item)}
                 </li>
               ))}

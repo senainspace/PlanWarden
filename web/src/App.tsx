@@ -1,16 +1,18 @@
 import { useEffect, useState } from "react";
 import * as api from "./api";
 import { Editor } from "./Editor";
+import { Game } from "./Game";
 import { History } from "./History";
 import { ReportView } from "./ReportView";
 import { RulesView } from "./RulesView";
 import { Samples } from "./Samples";
 import { Upload } from "./Upload";
 
-type Page = "check" | "editor" | "rules";
+type Page = "check" | "game" | "editor" | "rules";
 
 const pages: { key: Page; label: string }[] = [
   { key: "check", label: "Check" },
+  { key: "game", label: "Play" },
   { key: "editor", label: "Write a rule" },
   { key: "rules", label: "Rules" },
 ];
@@ -102,6 +104,7 @@ export function App() {
 
       <main>
         {error && <p className="error" role="alert">{error}</p>}
+        {page === "game" && <Game />}
         {page === "rules" && <RulesView rules={rules} onEdit={edit} />}
         {page === "editor" && <Editor rules={rules} samples={samples} plan={plan} query={query} onQuery={setQuery} />}
         {page === "check" && report && (

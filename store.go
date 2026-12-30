@@ -38,6 +38,11 @@ CREATE TABLE IF NOT EXISTS items (
     action   TEXT NOT NULL,
     access   TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS scores (
+    level  TEXT PRIMARY KEY,
+    stars  INTEGER NOT NULL,
+    points INTEGER NOT NULL
+);
 CREATE INDEX IF NOT EXISTS findings_by_check ON findings(check_id);
 CREATE INDEX IF NOT EXISTS items_by_check ON items(check_id);
 `
@@ -204,4 +209,33 @@ func (s *Store) Delete(id int64) error {
 		return errors.Join(err, errNotFound)
 	}
 	return nil
+}
+
+// SaveScore keeps only the best result of each level.
+func (s *Store) SaveScore(score Score) error {
+	_, err := s.db.Exec(`
+		INSERT INTO scores (level, stars, points) VALUES (?, ?, ?)
+		ON CONFLICT (level) DO UPDATE
+		SET stars = excluded.stars, points = excluded.points
+		WHERE excluded.points > scores.points`, score.Level, score.Stars, score.Points)
+	return err
+}
+
+// BestScores returns the best result of each level that was played.
+func (s *Store) BestScores() (map[string]Score, error) {
+	rows, err := s.db.Query(`SELECT level, stars, points FROM scores`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	best := map[string]Score{}
+	for rows.Next() {
+		var score Score
+		if err := rows.Scan(&score.Level, &score.Stars, &score.Points); err != nil {
+			return nil, err
+		}
+		best[score.Level] = score
+	}
+	return best, rows.Err()
 }
