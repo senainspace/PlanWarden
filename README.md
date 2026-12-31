@@ -58,7 +58,7 @@ permissions:
 - A pull request from a fork has a token that can only read. Then the comment is skipped, but the check and the job summary still work.
 - `policies` can point to a folder with your own rules.
 
-[Pull request 1](https://github.com/senainspace/PlanWarden/pull/1) stays open as a real example, with the comment and the failed check.
+[Pull request 2](https://github.com/senainspace/PlanWarden/pull/2) stays open as a real example, with the comment and the failed check.
 
 Outside of GitHub, `planwarden review plan.json` prints the same text as Markdown.
 
