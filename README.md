@@ -1,3 +1,5 @@
+<img src="web/public/cloud.svg" alt="" width="72">
+
 # PlanWarden
 
 Finds unsafe AWS settings in a Terraform plan and stops the pull request that adds them.

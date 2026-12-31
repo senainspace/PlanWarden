@@ -92,7 +92,7 @@ export function App() {
     <>
       <header className="top">
         <button className="brand" onClick={() => { go("check"); setReport(null); }}>
-          <img src="/icon.svg" alt="" width="30" height="30" />
+          <img src="/cloud.svg" alt="" width="40" height="40" />
           PlanWarden
         </button>
         <nav>

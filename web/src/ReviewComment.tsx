@@ -13,7 +13,7 @@ export function ReviewComment({ stop, findings, fixed }: Props) {
   const old = findings.filter((f) => f.status === "old");
   return (
     <div className="comment-box">
-      <div className="author"><img src="/icon.svg" alt="" width="26" height="26" /><b>PlanWarden</b> checked this change</div>
+      <div className="author"><img src="/cloud.svg" alt="" width="32" height="32" /><b>PlanWarden</b> checked this change</div>
       <div>
         <div className="title">{stop ? "Do not merge this yet" : added.length > 0 ? "Look at this before you merge" : "Nothing unsafe is added"}</div>
         <div className="soft"><b>{added.length} new</b>, {fixed.length} fixed, {old.length} already there</div>
