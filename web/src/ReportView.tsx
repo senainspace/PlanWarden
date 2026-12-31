@@ -1,6 +1,8 @@
 import { useRef, useState } from "react";
 import type { Report, Rule, Severity } from "./api";
+import { Copy } from "./Copy";
 import { PlanMap } from "./PlanMap";
+import { FindingList } from "./ReviewComment";
 import { levels, Tag } from "./Severity";
 import { Sql } from "./Sql";
 
@@ -26,17 +28,26 @@ export function ReportView({ report, rules, onNew, onEdit }: Props) {
   const total = report.findings.length;
   const shown = report.findings.filter((f) => (!only || f.severity === only) && (!address || f.address === address));
 
-  const title = report.high > 0 ? "Do not apply this plan yet" : total > 0 ? "Look at this before you apply" : "No problems found";
+  const added = report.findings.filter((f) => f.status === "new");
+  const old = total - added.length;
+  const compared = old > 0 || report.fixed.length > 0; // the plan changes something that already exists
+
+  const title =
+    added.some((f) => f.severity === "HIGH") ? "Do not apply this plan yet"
+    : added.length > 0 ? "Look at this before you apply"
+    : total > 0 ? "This change adds nothing unsafe"
+    : "No problems found";
 
   return (
     <>
-      <section className={total > 0 ? "hero scenic dark" : "hero scenic"}>
+      <section className="hero">
         <div>
           <h1>{title}</h1>
           <p className="lead">
             {total > 0 && <><b>{total} {total === 1 ? "problem" : "problems"}</b> in </>}
             {report.plan}, {report.resources} resources checked with {report.policies} rules
           </p>
+          {compared && <p className="lead">{added.length} new in this change, {old} already there, {report.fixed.length} fixed by it</p>}
           <p className="samples"><button className="button" onClick={onNew}>Check another plan</button></p>
         </div>
       </section>
@@ -63,12 +74,12 @@ export function ReportView({ report, rules, onNew, onEdit }: Props) {
             {shown.map((f) => {
               const rule = rules.find((r) => r.id === f.policyId);
               return (
-                <li key={f.policyId + f.address}>
+                <li key={f.policyId + f.address + f.reason}>
                   {/* The key makes the row open or close again when the selected resource changes. */}
                   <details key={address} open={address !== null}>
                     <summary>
                       <Tag severity={f.severity} />
-                      <span className="name">{f.policy}</span>
+                      <span className="name">{f.policy}{compared && f.status === "new" && <span className="is-new">New</span>}</span>
                       <code>{f.address}</code>
                     </summary>
                     <div className="detail">
@@ -85,17 +96,17 @@ export function ReportView({ report, rules, onNew, onEdit }: Props) {
           </ul>
         </section>
       )}
+
+      {report.fixed.length > 0 && (
+        <section>
+          <h2>Fixed by this change</h2>
+          <FindingList findings={report.fixed} />
+        </section>
+      )}
     </>
   );
 }
 
 function Code({ text }: { text: string }) {
-  const [copied, setCopied] = useState(false);
-  const copy = () => navigator.clipboard.writeText(text).then(() => setCopied(true), () => setCopied(false));
-  return (
-    <span className="fix">
-      <code>{text}</code>
-      <button className="link" onClick={copy}>{copied ? "Copied" : "Copy"}</button>
-    </span>
-  );
+  return <span className="fix"><code>{text}</code><Copy text={text} /></span>;
 }

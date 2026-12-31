@@ -3,6 +3,7 @@ package main
 import (
 	"database/sql"
 	"errors"
+	"slices"
 	"time"
 )
 
@@ -28,7 +29,8 @@ CREATE TABLE IF NOT EXISTS findings (
     severity  TEXT NOT NULL CHECK (severity IN ('LOW', 'MEDIUM', 'HIGH')),
     address   TEXT NOT NULL,
     reason    TEXT NOT NULL,
-    fix       TEXT NOT NULL
+    fix       TEXT NOT NULL,
+    status    TEXT NOT NULL DEFAULT 'new' CHECK (status IN ('new', 'old', 'fixed'))
 );
 CREATE TABLE IF NOT EXISTS items (
     id       INTEGER PRIMARY KEY,
@@ -37,11 +39,6 @@ CREATE TABLE IF NOT EXISTS items (
     type     TEXT NOT NULL,
     action   TEXT NOT NULL,
     access   TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS scores (
-    level  TEXT PRIMARY KEY,
-    stars  INTEGER NOT NULL,
-    points INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS findings_by_check ON findings(check_id);
 CREATE INDEX IF NOT EXISTS items_by_check ON items(check_id);
@@ -61,7 +58,23 @@ func openStore(path string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
+	if err := addStatus(db); err != nil {
+		db.Close()
+		return nil, err
+	}
 	return &Store{db: db}, nil
+}
+
+// addStatus updates a file from an older version, which has no status column yet.
+func addStatus(db *sql.DB) error {
+	var found bool
+	err := db.QueryRow(`SELECT COUNT(*) > 0 FROM pragma_table_info('findings') WHERE name = 'status'`).Scan(&found)
+	if err != nil || found {
+		return err
+	}
+	_, err = db.Exec(`ALTER TABLE findings ADD COLUMN status TEXT NOT NULL DEFAULT 'new'
+		CHECK (status IN ('new', 'old', 'fixed'))`)
+	return err
 }
 
 // Save writes a check with its findings and items together: either everything is saved or nothing.
@@ -81,9 +94,9 @@ func (s *Store) Save(r Report) (Report, error) {
 	if r.ID, err = result.LastInsertId(); err != nil {
 		return r, err
 	}
-	for _, f := range r.Findings {
-		_, err := tx.Exec(`INSERT INTO findings (check_id, policy_id, policy, severity, address, reason, fix)
-			VALUES (?, ?, ?, ?, ?, ?, ?)`, r.ID, f.PolicyID, f.Policy, f.Severity, f.Address, f.Reason, f.Fix)
+	for _, f := range slices.Concat(r.Findings, r.Fixed) {
+		_, err := tx.Exec(`INSERT INTO findings (check_id, policy_id, policy, severity, address, reason, fix, status)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, r.ID, f.PolicyID, f.Policy, f.Severity, f.Address, f.Reason, f.Fix, f.Status)
 		if err != nil {
 			return r, err
 		}
@@ -117,7 +130,7 @@ func (s *Store) List() ([]CheckSummary, error) {
 		       COUNT(CASE f.severity WHEN 'MEDIUM' THEN 1 END),
 		       COUNT(CASE f.severity WHEN 'LOW'    THEN 1 END)
 		FROM checks c
-		LEFT JOIN findings f ON f.check_id = c.id
+		LEFT JOIN findings f ON f.check_id = c.id AND f.status <> 'fixed'
 		GROUP BY c.id
 		ORDER BY c.id DESC
 		LIMIT 50`)
@@ -163,7 +176,7 @@ func (s *Store) Get(id int64) (Report, error) {
 }
 
 func (s *Store) findings(checkID int64) ([]Finding, error) {
-	rows, err := s.db.Query(`SELECT policy_id, policy, severity, address, reason, fix
+	rows, err := s.db.Query(`SELECT policy_id, policy, severity, address, reason, fix, status
 		FROM findings WHERE check_id = ? ORDER BY id`, checkID)
 	if err != nil {
 		return nil, err
@@ -173,7 +186,7 @@ func (s *Store) findings(checkID int64) ([]Finding, error) {
 	var findings []Finding
 	for rows.Next() {
 		var f Finding
-		if err := rows.Scan(&f.PolicyID, &f.Policy, &f.Severity, &f.Address, &f.Reason, &f.Fix); err != nil {
+		if err := rows.Scan(&f.PolicyID, &f.Policy, &f.Severity, &f.Address, &f.Reason, &f.Fix, &f.Status); err != nil {
 			return nil, err
 		}
 		findings = append(findings, f)
@@ -209,33 +222,4 @@ func (s *Store) Delete(id int64) error {
 		return errors.Join(err, errNotFound)
 	}
 	return nil
-}
-
-// SaveScore keeps only the best result of each level.
-func (s *Store) SaveScore(score Score) error {
-	_, err := s.db.Exec(`
-		INSERT INTO scores (level, stars, points) VALUES (?, ?, ?)
-		ON CONFLICT (level) DO UPDATE
-		SET stars = excluded.stars, points = excluded.points
-		WHERE excluded.points > scores.points`, score.Level, score.Stars, score.Points)
-	return err
-}
-
-// BestScores returns the best result of each level that was played.
-func (s *Store) BestScores() (map[string]Score, error) {
-	rows, err := s.db.Query(`SELECT level, stars, points FROM scores`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	best := map[string]Score{}
-	for rows.Next() {
-		var score Score
-		if err := rows.Scan(&score.Level, &score.Stars, &score.Points); err != nil {
-			return nil, err
-		}
-		best[score.Level] = score
-	}
-	return best, rows.Err()
 }

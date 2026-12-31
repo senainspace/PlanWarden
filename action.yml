@@ -1,0 +1,32 @@
+name: PlanWarden
+description: Finds unsafe AWS settings in a Terraform plan, writes them on the pull request and stops the merge.
+inputs:
+  plan:
+    description: The plan as JSON, made with "terraform show -json"
+    required: true
+  fail-on:
+    description: Lowest severity of a new problem that stops the merge. LOW, MEDIUM or HIGH
+    default: HIGH
+  policies:
+    description: Folder with your own .sql rules. The built-in rules are used if this is empty
+    default: ""
+  token:
+    description: Token for writing the comment. It needs "pull-requests write"
+    default: ${{ github.token }}
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-go@v5
+      with:
+        go-version-file: ${{ github.action_path }}/go.mod
+        cache-dependency-path: ${{ github.action_path }}/go.sum
+    - run: go build -C "$GITHUB_ACTION_PATH" -o "$RUNNER_TEMP/planwarden" .
+      shell: bash
+    # The inputs are passed as variables, so that their text can never run as a command.
+    - run: '"$RUNNER_TEMP/planwarden" review -fail-on "$FAIL_ON" -policies "$POLICIES" "$PLAN"'
+      shell: bash
+      env:
+        PLAN: ${{ inputs.plan }}
+        FAIL_ON: ${{ inputs.fail-on }}
+        POLICIES: ${{ inputs.policies }}
+        GITHUB_TOKEN: ${{ inputs.token }}

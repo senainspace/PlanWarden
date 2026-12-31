@@ -1,18 +1,18 @@
 import { useEffect, useState } from "react";
 import * as api from "./api";
 import { Editor } from "./Editor";
-import { Game } from "./Game";
 import { History } from "./History";
+import { PullRequests } from "./PullRequests";
 import { ReportView } from "./ReportView";
 import { RulesView } from "./RulesView";
 import { Samples } from "./Samples";
 import { Upload } from "./Upload";
 
-type Page = "check" | "game" | "editor" | "rules";
+type Page = "check" | "pulls" | "editor" | "rules";
 
 const pages: { key: Page; label: string }[] = [
   { key: "check", label: "Check" },
-  { key: "game", label: "Play" },
+  { key: "pulls", label: "Pull requests" },
   { key: "editor", label: "Write a rule" },
   { key: "rules", label: "Rules" },
 ];
@@ -104,7 +104,7 @@ export function App() {
 
       <main>
         {error && <p className="error" role="alert">{error}</p>}
-        {page === "game" && <Game />}
+        {page === "pulls" && samples.length > 0 && <PullRequests samples={samples} plan={plan} />}
         {page === "rules" && <RulesView rules={rules} onEdit={edit} />}
         {page === "editor" && <Editor rules={rules} samples={samples} plan={plan} query={query} onQuery={setQuery} />}
         {page === "check" && report && (
@@ -116,6 +116,7 @@ export function App() {
               busy={busy}
               onFile={(f) => check(async () => ({ name: f.name, text: await f.text() }))}
               onSample={(id) => check(() => api.loadSample(id))}
+              onReview={() => go("pulls")}
             />
             <Samples samples={samples} busy={busy} onTry={(id) => check(() => api.loadSample(id))} />
             <History checks={checks} onOpen={open} onDelete={remove} />

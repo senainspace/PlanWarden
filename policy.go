@@ -25,6 +25,7 @@ type Finding struct {
 	Address  string `json:"address"`
 	Reason   string `json:"reason"`
 	Fix      string `json:"fix"`
+	Status   string `json:"status"` // new, old or fixed, see compare in review.go
 }
 
 var severityRank = map[string]int{"LOW": 1, "MEDIUM": 2, "HIGH": 3}

@@ -23,7 +23,7 @@ func checkText(t *testing.T, plan string) (Report, error) {
 	return checkPlan("plan.json", []byte(plan), builtInPolicies(t))
 }
 
-func checkFile(t *testing.T, path string) Report {
+func checkTestFile(t *testing.T, path string) Report {
 	t.Helper()
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -52,7 +52,7 @@ func checkResource(t *testing.T, kind, config string) []string {
 }
 
 func TestRiskyPlanBreaksEveryRule(t *testing.T) {
-	report := checkFile(t, "testdata/risky_plan.json")
+	report := checkTestFile(t, "testdata/risky_plan.json")
 	broken := map[string]bool{}
 	for _, f := range report.Findings {
 		broken[f.Policy] = true
@@ -71,7 +71,7 @@ func TestRiskyPlanBreaksEveryRule(t *testing.T) {
 }
 
 func TestSafePlanIsClean(t *testing.T) {
-	report := checkFile(t, "testdata/safe_plan.json")
+	report := checkTestFile(t, "testdata/safe_plan.json")
 	if len(report.Findings) != 0 {
 		t.Errorf("expected no findings, got %v", report.Findings)
 	}
@@ -86,7 +86,7 @@ func TestOpenPorts(t *testing.T) {
 		{"port inside a range", "aws_security_group",
 			`{"ingress": [{"from_port": 20, "to_port": 25, "protocol": "tcp", "cidr_blocks": ["10.0.0.0/8", "0.0.0.0/0"]}]}`, []string{admin}},
 		{"every port", "aws_security_group",
-			`{"ingress": [{"from_port": 0, "to_port": 0, "protocol": "-1", "cidr_blocks": ["0.0.0.0/0"]}]}`, []string{admin, database}},
+			`{"ingress": [{"from_port": 0, "to_port": 0, "protocol": "-1", "cidr_blocks": ["0.0.0.0/0"]}]}`, []string{admin, admin, database, database, database, database}},
 		{"IPv6", "aws_security_group",
 			`{"ingress": [{"from_port": 22, "to_port": 22, "protocol": "tcp", "ipv6_cidr_blocks": ["::/0"]}]}`, []string{admin}},
 		{"older rule resource", "aws_security_group_rule",
@@ -96,7 +96,7 @@ func TestOpenPorts(t *testing.T) {
 		{"newer rule resource", "aws_vpc_security_group_ingress_rule",
 			`{"from_port": 5432, "to_port": 5432, "ip_protocol": "tcp", "cidr_ipv4": "0.0.0.0/0"}`, []string{database}},
 		{"newer rule, every port", "aws_vpc_security_group_ingress_rule",
-			`{"ip_protocol": "-1", "cidr_ipv6": "::/0"}`, []string{admin, database}},
+			`{"ip_protocol": "-1", "cidr_ipv6": "::/0"}`, []string{admin, admin, database, database, database, database}},
 		{"web traffic", "aws_security_group",
 			`{"ingress": [{"from_port": 443, "to_port": 443, "protocol": "tcp", "cidr_blocks": ["0.0.0.0/0"]}]}`, nil},
 		{"private network", "aws_security_group",

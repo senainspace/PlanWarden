@@ -1,7 +1,8 @@
 // PlanWarden reads a Terraform plan and checks it against rules written in SQL.
 //
-//	planwarden plan.json    checks a plan in the terminal
-//	planwarden serve        starts the web app
+//	planwarden plan.json           checks a plan in the terminal
+//	planwarden review plan.json    writes the result as a comment on a GitHub pull request
+//	planwarden serve               starts the web app
 //
 // Exit codes: 0 = nothing to stop for, 1 = problems found, 2 = the tool could not run.
 package main
@@ -25,9 +26,12 @@ func main() {
 	args := os.Args[1:]
 	var stop bool
 	var err error
-	if len(args) > 0 && args[0] == "serve" {
+	switch {
+	case len(args) > 0 && args[0] == "serve":
 		err = serveCommand(args[1:])
-	} else {
+	case len(args) > 0 && args[0] == "review":
+		stop, err = reviewCommand(args[1:])
+	default:
 		stop, err = checkCommand(args)
 	}
 	if err != nil {
@@ -46,7 +50,7 @@ func checkCommand(args []string) (bool, error) {
 	policyDir := flags.String("policies", "", "folder with your own .sql rules (default: the built-in rules)")
 	failOn := flags.String("fail-on", "LOW", "lowest severity that gives exit code 1: LOW, MEDIUM or HIGH")
 	flags.Usage = func() {
-		fmt.Fprintln(os.Stderr, "usage: planwarden [options] plan.json\n       planwarden serve [options]")
+		fmt.Fprintln(os.Stderr, "usage: planwarden [options] plan.json\n       planwarden review [options] plan.json\n       planwarden serve [options]")
 		flags.PrintDefaults()
 	}
 	flags.Parse(args)
@@ -63,16 +67,7 @@ func checkCommand(args []string) (bool, error) {
 	if !ok {
 		return false, fmt.Errorf("unknown format %q", *format)
 	}
-	policies, err := loadPolicies(*policyDir)
-	if err != nil {
-		return false, err
-	}
-	data, err := os.ReadFile(flags.Arg(0))
-	if err != nil {
-		return false, err
-	}
-
-	report, err := checkPlan(filepath.Base(flags.Arg(0)), data, policies)
+	report, err := checkFile(flags.Arg(0), *policyDir)
 	if err != nil {
 		return false, err
 	}
@@ -80,6 +75,18 @@ func checkCommand(args []string) (bool, error) {
 		return false, err
 	}
 	return report.worst() >= limit, nil
+}
+
+func checkFile(path, policyDir string) (Report, error) {
+	policies, err := loadPolicies(policyDir)
+	if err != nil {
+		return Report{}, err
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return Report{}, err
+	}
+	return checkPlan(filepath.Base(path), data, policies)
 }
 
 // loadPolicies reads the rules from a folder, or the built-in ones if dir is empty.
@@ -107,7 +114,11 @@ func checkPlan(name string, data []byte, policies []Policy) (Report, error) {
 	}
 	defer db.Close()
 
-	findings, err := checkAll(db, policies)
+	after, err := checkAll(db, policies)
+	if err != nil {
+		return Report{}, err
+	}
+	before, err := checkBefore(resources, policies)
 	if err != nil {
 		return Report{}, err
 	}
@@ -119,7 +130,7 @@ func checkPlan(name string, data []byte, policies []Policy) (Report, error) {
 	if err := db.QueryRow(`SELECT COUNT(*) FROM resources`).Scan(&checked); err != nil {
 		return Report{}, err
 	}
-	return newReport(name, checked, len(policies), findings, items), nil
+	return newReport(name, checked, len(policies), compare(before, after), items), nil
 }
 
 // mapItems lists every resource, with what the internet can reach on it.

@@ -18,12 +18,7 @@ func newTestServer(t *testing.T) (http.Handler, *Store) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { store.db.Close() })
-	policies := builtInPolicies(t)
-	levels, err := loadLevels(policies)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return (&server{store: store, policies: policies, levels: levels}).routes(), store
+	return (&server{store: store, policies: builtInPolicies(t)}).routes(), store
 }
 
 // send makes a request, checks the status and reads the JSON answer into result.

@@ -12,6 +12,7 @@ type Resource struct {
 	Type    string // for example "aws_s3_bucket"
 	Action  string // create, update, replace, delete or keep
 	Config  string // the settings after the plan is applied, as JSON text. Empty if it is deleted.
+	Before  string // the settings before the plan is applied. Empty if it is new.
 }
 
 // planFile holds the parts of `terraform show -json` output that we need.
@@ -23,6 +24,7 @@ type planFile struct {
 		Type    string `json:"type"`
 		Change  struct {
 			Actions []string        `json:"actions"`
+			Before  json.RawMessage `json:"before"`
 			After   json.RawMessage `json:"after"`
 		} `json:"change"`
 	} `json:"resource_changes"`
@@ -45,12 +47,17 @@ func readPlan(data []byte) ([]Resource, error) {
 			continue
 		}
 		r := Resource{Address: rc.Address, Type: rc.Type, Action: actionName(rc.Change.Actions)}
-		if after := string(rc.Change.After); after != "null" {
-			r.Config = after
-		}
+		r.Config, r.Before = settings(rc.Change.After), settings(rc.Change.Before)
 		resources = append(resources, r)
 	}
 	return resources, nil
+}
+
+func settings(data json.RawMessage) string {
+	if string(data) == "null" {
+		return ""
+	}
+	return string(data)
 }
 
 // actionName turns Terraform's list of actions into one word.

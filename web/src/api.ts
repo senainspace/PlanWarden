@@ -16,6 +16,7 @@ export interface Finding {
   address: string;
   reason: string;
   fix: string;
+  status: "new" | "old" | "fixed"; // compared with the cloud before the change
 }
 
 export type Action = "create" | "update" | "replace" | "delete" | "keep";
@@ -65,6 +66,7 @@ export interface Report extends CheckSummary {
   resources: number;
   policies: number;
   findings: Finding[];
+  fixed: Finding[]; // problems that the change removes
   items: Item[];
 }
 
@@ -90,6 +92,15 @@ export const deleteCheck = (id: number) => request<void>(`/api/checks/${id}`, { 
 export const checkPlan = (plan: Plan) =>
   request<Report>(`/api/checks?name=${encodeURIComponent(plan.name)}`, { method: "POST", body: plan.text });
 
+// Review is what the GitHub action would say about a plan.
+export interface Review {
+  stop: boolean;
+  report: Report;
+}
+
+export const reviewPlan = (plan: Plan, failOn: Severity) =>
+  request<Review>(`/api/review?failOn=${failOn}&name=${encodeURIComponent(plan.name)}`, { method: "POST", body: plan.text });
+
 // The plan is already JSON text, so it is put into the body as it is.
 export const tryQuery = (sql: string, plan: Plan) =>
   request<QueryResult>("/api/query", { method: "POST", body: `{"sql": ${JSON.stringify(sql)}, "plan": ${plan.text}}` });
@@ -103,59 +114,3 @@ export async function loadSample(id: string): Promise<Plan> {
   if (!response.ok) throw new Error("The sample plan could not be loaded.");
   return { name: sampleName(id), text: await response.text() };
 }
-
-// The game
-
-export interface Level {
-  id: string;
-  title: string;
-  story: string;
-  resources: number;
-  played: boolean;
-  stars: number;
-  points: number;
-}
-
-export interface LevelItem extends Item {
-  settings: Record<string, unknown> | null;
-}
-
-// A piece is the fix of one rule.
-export interface Piece {
-  rule: string;
-  name: string;
-  fix: string;
-}
-
-export interface Move {
-  address: string;
-  rule: string;
-}
-
-export interface Answer {
-  correct: boolean;
-  findings: Finding[]; // what this piece has fixed
-  problems: number; // how many pieces the resource needs in total
-}
-
-export interface Round {
-  moves: Move[];
-  hints: number;
-}
-
-export interface Score {
-  stars: number;
-  points: number;
-  fixed: number;
-  total: number;
-  mistakes: number;
-  missed: Finding[];
-}
-
-const post = <T,>(path: string, body: unknown) => request<T>(path, { method: "POST", body: JSON.stringify(body) });
-
-export const getLevels = () => request<Level[]>("/api/levels");
-export const getLevel = (id: string) => request<{ items: LevelItem[]; pieces: Piece[] }>(`/api/levels/${id}`);
-export const sendMove = (id: string, move: Move) => post<Answer>(`/api/levels/${id}/move`, move);
-export const getHint = (id: string, round: Round) => post<Move>(`/api/levels/${id}/hint`, round);
-export const finishLevel = (id: string, round: Round) => post<Score>(`/api/levels/${id}/finish`, round);

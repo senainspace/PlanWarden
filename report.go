@@ -18,7 +18,8 @@ type Report struct {
 	High      int       `json:"high"`
 	Medium    int       `json:"medium"`
 	Low       int       `json:"low"`
-	Findings  []Finding `json:"findings"`
+	Findings  []Finding `json:"findings"` // what is wrong after the change
+	Fixed     []Finding `json:"fixed"`    // what was wrong before, and is not anymore
 	Items     []Item    `json:"items"`
 }
 
@@ -42,15 +43,24 @@ func newReport(plan string, resources, policies int, findings []Finding, items [
 		Resources: resources,
 		Policies:  policies,
 		Findings:  []Finding{}, // so that JSON shows [] and not null
+		Fixed:     []Finding{},
 		Items:     []Item{},
 	}
-	r.Findings = append(r.Findings, findings...)
+	for _, f := range findings {
+		if f.Status == statusFixed {
+			r.Fixed = append(r.Fixed, f)
+		} else {
+			r.Findings = append(r.Findings, f)
+		}
+	}
 	r.Items = append(r.Items, items...)
 
 	// Most serious first. A stable sort keeps the order inside each severity.
-	slices.SortStableFunc(r.Findings, func(a, b Finding) int {
-		return cmp.Compare(severityRank[b.Severity], severityRank[a.Severity])
-	})
+	for _, list := range [][]Finding{r.Findings, r.Fixed} {
+		slices.SortStableFunc(list, func(a, b Finding) int {
+			return cmp.Compare(severityRank[b.Severity], severityRank[a.Severity])
+		})
+	}
 	for _, f := range r.Findings {
 		switch f.Severity {
 		case "HIGH":
@@ -66,14 +76,14 @@ func newReport(plan string, resources, policies int, findings []Finding, items [
 
 func writeText(w io.Writer, r Report) error {
 	for _, f := range r.Findings {
-		_, err := fmt.Fprintf(w, "%-6s  %s\n        %s: %s\n        Fix: %s\n\n",
-			f.Severity, f.Policy, f.Address, f.Reason, f.Fix)
+		_, err := fmt.Fprintf(w, "%-6s  %s (%s)\n        %s: %s\n        Fix: %s\n\n",
+			f.Severity, f.Policy, statusText[f.Status], f.Address, f.Reason, f.Fix)
 		if err != nil {
 			return err
 		}
 	}
-	_, err := fmt.Fprintf(w, "%d resources, %d rules, %d problems (%d high, %d medium, %d low)\n",
-		r.Resources, r.Policies, len(r.Findings), r.High, r.Medium, r.Low)
+	_, err := fmt.Fprintf(w, "%d resources, %d rules, %d problems (%d high, %d medium, %d low), %d new, %d fixed\n",
+		r.Resources, r.Policies, len(r.Findings), r.High, r.Medium, r.Low, len(r.withStatus(statusNew)), len(r.Fixed))
 	return err
 }
 
@@ -89,4 +99,23 @@ func (r Report) worst() int {
 		return 0
 	}
 	return severityRank[r.Findings[0].Severity] // findings are sorted
+}
+
+// worstNew is the same as worst, but it only looks at what the change adds.
+func (r Report) worstNew() int {
+	found := r.withStatus(statusNew)
+	if len(found) == 0 {
+		return 0
+	}
+	return severityRank[found[0].Severity]
+}
+
+func (r Report) withStatus(status string) []Finding {
+	var list []Finding
+	for _, f := range r.Findings {
+		if f.Status == status {
+			list = append(list, f)
+		}
+	}
+	return list
 }

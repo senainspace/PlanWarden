@@ -1,27 +1,38 @@
 import { useState } from "react";
+import type { Finding } from "./api";
+import { ReviewComment } from "./ReviewComment";
 
 interface Props {
   busy: boolean;
   onFile: (file: File) => void;
   onSample: (id: string) => void;
+  onReview: () => void;
 }
 
-export function Upload({ busy, onFile, onSample }: Props) {
+// The picture on the start page: a comment on a pull request.
+const example = { policyId: "", fix: "Set publicly_accessible = false." };
+const added: Finding = { ...example, policy: "Database is reachable from the internet", severity: "HIGH", address: "aws_db_instance.reports", reason: "publicly_accessible is true", status: "new" };
+const fixed: Finding = { ...example, policy: "Admin port is open to the whole internet", severity: "HIGH", address: "aws_security_group.web", reason: "SSH (port 22) accepts connections from the whole internet", status: "fixed" };
+
+export function Upload({ busy, onFile, onSample, onReview }: Props) {
   const [over, setOver] = useState(false);
 
   return (
     <>
-      <section className="hero start scenic">
+      <section className="hero start">
         <div>
           <h1>See the risk <em>before you apply</em></h1>
           <p className="lead">
-            PlanWarden reads a Terraform plan, draws what the internet can reach, and finds
-            unsafe AWS settings with rules written in SQL.
+            PlanWarden reads a Terraform plan and finds unsafe AWS settings with rules written
+            in SQL. On GitHub, it checks every pull request and stops the unsafe ones.
           </p>
           <p className="samples">
             <button className="button main" disabled={busy} onClick={() => onSample("shop-risky")}>Try a risky plan</button>
-            <button className="button" onClick={() => document.getElementById("samples")?.scrollIntoView({ behavior: "smooth" })}>Browse the examples</button>
+            <button className="button" onClick={onReview}>See a pull request check</button>
           </p>
+        </div>
+        <div className="example">
+          <ReviewComment stop findings={[added]} fixed={[fixed]} />
         </div>
       </section>
 

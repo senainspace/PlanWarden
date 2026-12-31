@@ -1,17 +1,17 @@
 # PlanWarden
 
-See what a Terraform plan opens to the internet, before you apply it.
+Finds unsafe AWS settings in a Terraform plan and stops the pull request that adds them.
 
-![A map of the plan: red lines go from the internet to an open SSH port, a database and a public storage bucket](docs/report.webp)
+![The start page with an example comment: a new public database stops the merge](docs/home.webp)
 
-Terraform describes cloud resources in code and makes a plan before it changes anything. PlanWarden loads that plan into a SQL database, draws what the internet can reach, and finds problems such as public storage, open ports and databases without encryption.
+Terraform describes cloud resources in code and makes a plan before it changes anything. PlanWarden loads that plan into a SQL database and finds problems such as public storage, open ports and databases without encryption. It compares the cloud before and after the change, so a team sees what is new, what is fixed and what was already there.
 
+- **Pull requests:** a GitHub Action writes the result as a comment and stops the merge if a serious problem is new.
 - **Map:** every resource in the plan, and which ones the internet can reach.
 - **Rules in SQL:** each problem shows the query that found it and how to fix it.
-- **Example plans:** 37 small AWS projects to try, with search and filters.
+- **Example plans:** 38 small AWS projects to try, with search and filters.
 - **Rule editor:** write your own query and run it on the plan in the browser.
-- **Game:** put the missing blocks under sleeping devices to repair the plan.
-- **Terminal command:** the same check can stop a CI job.
+- **Terminal command:** the same check works in any CI system.
 
 ## Run it
 
@@ -33,23 +33,51 @@ go run . plan.json
 
 The exit code is 0 when the plan is clean, 1 when there are problems and 2 when the tool could not run. With `-fail-on HIGH`, only serious problems give exit code 1.
 
+## Check pull requests
+
+![The pull request page: one new problem, one fixed and two old ones, and the check failed](docs/pull-request.webp)
+
+Add this step after the one that writes `plan.json`. The "Pull requests" page of the app has the complete workflow file.
+
+```yaml
+permissions:
+  contents: read
+  pull-requests: write
+# ...
+      - uses: senainspace/PlanWarden@main
+        with:
+          plan: plan.json
+          fail-on: HIGH
+```
+
+- The check fails only for **new** problems, so a team can start before every old problem is solved. To block the merge, make the check required in the branch rules.
+- A pull request gets one comment. It is updated after every push (`github.go`).
+- The comment shows resource names and what is wrong with them, but never the plan itself. Names are written by the author of the pull request, so they are escaped.
+- A pull request from a fork has a token that can only read. Then the comment is skipped, but the check and the job summary still work.
+- `policies` can point to a folder with your own rules.
+
+Outside of GitHub, `planwarden review plan.json` prints the same text as Markdown.
+
 ## How it works
 
-1. **Read:** `plan.go` takes the resources that will exist after the plan is applied.
+1. **Read:** `plan.go` takes the settings of every resource, before and after the change.
 2. **Load:** `database.go` puts them in an in-memory SQLite table, `resources(address, type, config)`.
 3. **Check:** `policy.go` runs every query in `policies/`. A query returns the resources that break its rule.
-4. **Show:** the terminal prints the report (`report.go`), or the web app shows it (`server.go` and `web/`).
+4. **Compare:** `review.go` runs the rules on both sides. A problem that is only there after the change is new.
+5. **Show:** the terminal, the pull request or the web app shows the result (`report.go`, `github.go`, `server.go` and `web/`).
+
+![A map of the plan: red lines go from the internet to an open SSH port, a database and a public storage bucket](docs/report.webp)
 
 The map uses a SQL view, `internet_access`, which collects open ports, public files and public addresses.
 
-The web app keeps its results in a second SQLite file with four tables, `checks`, `findings`, `items` and `scores` (`store.go`). The plan itself is never saved, because plans can contain passwords.
+The web app keeps its results in a second SQLite file with three tables, `checks`, `findings` and `items` (`store.go`). The plan itself is never saved, because plans can contain passwords.
 
 | Part | Built with |
 | --- | --- |
 | Backend and terminal command | Go, standard library `net/http` |
 | Rules and storage | SQL, SQLite |
 | Frontend | React, TypeScript, Vite |
-| Game | Canvas 2D |
+| Pull requests | GitHub Actions, GitHub REST API |
 
 ## Rules
 
@@ -82,16 +110,6 @@ WHERE type = 'aws_db_instance'
 
 Each folder in `samples/` has a Terraform file and the plan that Terraform 1.17 made from it, without an AWS account. They cover single mistakes, safe setups, whole systems, changes and deletions. For the examples that change something, the existing resources are made up. The tests check the number of problems in every example.
 
-## Game
-
-![A child rides a smiling cloud above a city of servers, next to a sleeping storage bucket. The fixes are colored building blocks](docs/game.webp)
-
-On the "Play" page every resource of a plan is a device that lives on the clouds: databases are stacks of disks, storage is a bucket, permissions are keys. They fell asleep because something in them is unsafe. Read what the settings mean, and drop the right building block under the right device. It wakes up when it is repaired. A wrong block falls off. When the plan is safe, the sun rises.
-
-![The same place in the morning, with devices that are awake](docs/sunrise.webp)
-
-There are 12 levels made from the example plans, and some have nothing to repair. The answers come from the same SQL rules, and they stay on the server until a block is placed (`game.go`). All pictures and sounds are made in code (`world.ts`, `devices.ts`, `sound.ts`). "Map view" plays the same level on the map.
-
 ## API
 
 | Request | What it does |
@@ -100,14 +118,10 @@ There are 12 levels made from the example plans, and some have nothing to repair
 | `GET /api/checks` | Lists the last 50 checks |
 | `GET /api/checks/{id}` | Returns one check with its findings |
 | `DELETE /api/checks/{id}` | Deletes a check |
+| `POST /api/review?failOn=HIGH` | Says if a pull request with this plan would be stopped, saves nothing |
 | `POST /api/query` | Runs a query from the editor on the plan in the request body |
 | `GET /api/samples` | Lists the example plans with their results |
 | `GET /api/rules` | Lists the rules with their SQL |
-| `GET /api/levels` | Lists the levels of the game with the best scores |
-| `GET /api/levels/{id}` | Returns the resources and the blocks of a level |
-| `POST /api/levels/{id}/move` | Checks if a block belongs to a resource |
-| `POST /api/levels/{id}/hint` | Returns a move that is still missing |
-| `POST /api/levels/{id}/finish` | Counts the points and saves the best score |
 
 ## Work on it
 

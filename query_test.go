@@ -67,7 +67,7 @@ func TestTryQueryRefusesBadQueries(t *testing.T) {
 }
 
 func TestMapItems(t *testing.T) {
-	report := checkFile(t, "testdata/risky_plan.json")
+	report := checkTestFile(t, "testdata/risky_plan.json")
 	items := map[string]Item{}
 	for _, i := range report.Items {
 		items[strings.TrimPrefix(i.Address, "aws_")] = i
