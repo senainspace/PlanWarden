@@ -18,14 +18,6 @@ resource "aws_security_group" "web" {
     protocol    = "tcp"
     cidr_blocks = ["0.0.0.0/0"]
   }
-
-  ingress {
-    description = "Maintenance"
-    from_port   = 22
-    to_port     = 22
-    protocol    = "tcp"
-    cidr_blocks = ["0.0.0.0/0"]
-  }
 }
 
 resource "aws_db_instance" "orders" {
@@ -46,4 +38,40 @@ resource "aws_ebs_volume" "images" {
   availability_zone = "eu-central-1a"
   size              = 100
   encrypted         = false
+}
+
+resource "aws_db_instance" "reports" {
+  identifier                  = "reports"
+  engine                      = "postgres"
+  instance_class              = "db.t4g.micro"
+  allocated_storage           = 20
+  username                    = "app"
+  manage_master_user_password = true
+  skip_final_snapshot         = true
+  publicly_accessible         = true
+  storage_encrypted           = true
+  backup_retention_period     = 7
+  deletion_protection         = true
+}
+
+resource "aws_s3_bucket" "exports" {
+  bucket = "example-shop-exports"
+}
+
+resource "aws_s3_bucket_public_access_block" "exports" {
+  bucket                  = aws_s3_bucket.exports.id
+  block_public_acls       = true
+  block_public_policy     = true
+  ignore_public_acls      = true
+  restrict_public_buckets = true
+}
+
+resource "aws_instance" "worker" {
+  ami                         = "ami-0123456789abcdef0"
+  instance_type               = "t3.small"
+  associate_public_ip_address = false
+
+  metadata_options {
+    http_tokens = "required"
+  }
 }
