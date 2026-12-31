@@ -1,12 +1,6 @@
-// The 3D scene of the game: the player rides a small living cloud through the inside of a big one.
-// Every resource of the plan is a device in there. A repaired device wakes up and lights its surroundings.
-import * as THREE from "three";
-import { EffectComposer } from "three/examples/jsm/postprocessing/EffectComposer.js";
-import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
-import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
-import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPass.js";
-import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
-import { cloudShape, fluffy, type Puff } from "./cloud";
+// The scene of the game, drawn on a 2D canvas: the player rides a small living cloud above a sea of clouds.
+// Every resource of the plan is a device that sleeps there. A repaired device wakes up and lights its surroundings.
+import { blend, deviceColors, drawDevice } from "./devices";
 
 export interface DeviceInfo {
   address: string;
@@ -14,7 +8,14 @@ export interface DeviceInfo {
   open: boolean; // the internet can reach it, so a beam of light comes down on it
 }
 
+// A fix looks like a building block. The right one slides under its device.
+export interface Block {
+  name: string;
+  color: string;
+}
+
 export interface WorldState {
+  blocks: Record<string, Block[]>; // the blocks that are in their place, for every address
   lit: string[];
   half: string[];
   missed: string[];
@@ -25,17 +26,20 @@ export interface WorldState {
 
 export interface World {
   update(state: WorldState): void;
-  throwFix(address: string, right: boolean): void;
+  dropBlock(address: string, block: Block, right: boolean, from: { x: number; y: number }): void;
   pick(x: number, y: number): string | null;
   dispose(): void;
 }
 
-const maxLights = 10;
-const flight = 0.9; // seconds that a fix needs to reach its device
+const flight = 0.55; // seconds that a block needs to reach its device
+const blockWidth = 172, blockHeight = 32;
+const tileWidth = 1700;
 
-const V = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
-const mix = THREE.MathUtils.lerp;
-const clamp = THREE.MathUtils.clamp;
+const mix = (a: number, b: number, t: number) => a + (b - a) * t;
+const clamp = (v: number, low: number, high: number) => Math.min(high, Math.max(low, v));
+const soft = (t: number) => t * t * (3 - 2 * t);
+// Moves a value towards another one, at the same speed on slow and fast computers
+const follow = (a: number, b: number, speed: number, dt: number) => mix(a, b, 1 - Math.exp(-dt * speed));
 
 // The same level always gets the same place.
 function randomFrom(text: string) {
@@ -47,942 +51,651 @@ function randomFrom(text: string) {
   };
 }
 
-// The path winds, and the ground rises on both sides of it.
-const pathX = (z: number) => Math.sin(z * 0.021) * 13 + Math.sin(z * 0.047 + 1) * 5;
-const pathTurn = (z: number) => Math.atan2(pathX(z + 1) - pathX(z - 1), 2);
-const groundY = (x: number, z: number) => {
-  const side = Math.abs(x - pathX(z));
-  return Math.sin(x * 0.23 + z * 0.11) * 0.7 + Math.sin(z * 0.19 - x * 0.07) * 0.6 + Math.max(0, side - 9) ** 1.35 * 0.16;
-};
+type Pen = CanvasRenderingContext2D;
+type Palette = [light: string, middle: string, deep: string];
 
-// The floor is a sea of clouds: round tops with dark folds between them. 0 is a fold, 1 is a top.
-const cellAt = (i: number, k: number, n: number) => { const v = Math.sin(i * 127.1 + k * 311.7 + n * 74.7) * 43758.5453; return v - Math.floor(v); };
-const billow = (x: number, z: number, scale: number) => {
-  x /= scale; z /= scale;
-  let top = 0;
-  for (let i = Math.floor(x) - 1; i <= Math.floor(x) + 1; i++) for (let k = Math.floor(z) - 1; k <= Math.floor(z) + 1; k++) {
-    const r = 0.75 + cellAt(i, k, 3) * 0.35, d = Math.hypot(i + cellAt(i, k, 1) - x, k + cellAt(i, k, 2) - z) / r;
-    if (d < 1) top = Math.max(top, Math.sqrt(1 - d * d) * r);
+// A picture that is painted once and then only copied
+function picture(width: number, height: number, scale: number, paint: (pen: Pen) => void) {
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.ceil(width * scale);
+  canvas.height = Math.ceil(height * scale);
+  const pen = canvas.getContext("2d")!;
+  pen.scale(scale, scale);
+  paint(pen);
+  return canvas;
+}
+
+const circle = (pen: Pen, x: number, y: number, r: number) => { pen.beginPath(); pen.arc(x, y, Math.max(0, r), 0, 7); pen.fill(); };
+
+// One round puff that gets its light from above
+function puff(pen: Pen, x: number, y: number, r: number, [light, middle, deep]: Palette) {
+  const shade = pen.createRadialGradient(x - r * 0.25, y - r * 0.55, r * 0.05, x, y, r * 1.02);
+  shade.addColorStop(0, light);
+  shade.addColorStop(0.5, middle);
+  shade.addColorStop(1, blend(middle, deep, 0.62));
+  pen.fillStyle = shade;
+  circle(pen, x, y, r);
+}
+
+// A big puff with small ones on its upper edge
+function heap(pen: Pen, x: number, y: number, r: number, colors: Palette, random: () => number) {
+  puff(pen, x, y, r, colors);
+  const count = 7;
+  for (let i = 0; i < count; i++) {
+    const a = Math.PI * (1.02 + (i / (count - 1)) * 0.96), size = r * (0.3 + random() * 0.18);
+    puff(pen, x + Math.cos(a) * r * 0.82, y + Math.sin(a) * r * 0.8, size, colors);
   }
-  return Math.min(1, top);
-};
+  for (let i = 0; i < 3; i++) puff(pen, x + (random() - 0.5) * r, y - r * (0.1 + random() * 0.35), r * (0.3 + random() * 0.15), colors);
+}
 
-// --- Shaders. Light only comes from the ride and from repaired devices. ---
-
-const lightCode = /* glsl */ `
-  uniform vec3 uRide; uniform float uGlow; uniform float uDawn; uniform float uTime;
-  uniform vec4 uLights[${maxLights}]; uniform vec3 uColors[${maxLights}];
-  const vec3 sun = vec3(0.10, 0.42, -0.90); // it only comes up at the end
-  vec3 lightAt(vec3 p, vec3 n) {
-    vec3 c = vec3(0.020, 0.026, 0.085) * (1.0 + 0.7 * n.y);
-    c += uDawn * (vec3(0.040, 0.050, 0.130) * (1.1 + n.y) + vec3(0.62, 0.24, 0.20) * pow(max(dot(n, sun) * 0.6 + 0.4, 0.0), 2.0));
-    vec3 d = uRide - p; float l = length(d);
-    c += vec3(0.03, 0.50, 0.92) * uGlow * (0.30 + 0.70 * max(dot(n, d / l), 0.0)) * 1.45 / (1.0 + l * l * 0.026);
-    for (int i = 0; i < ${maxLights}; i++) {
-      if (uLights[i].w <= 0.0) break;
-      vec3 e = uLights[i].xyz - p; float m = length(e);
-      c += uColors[i] * uLights[i].w * (0.35 + 0.65 * max(dot(n, e / m), 0.0)) * 1.35 / (1.0 + m * m * 0.022);
-    }
-    return c;
-  }
-  vec3 haze(float y) {
-    float t = clamp(y * 0.018 + 0.10, 0.0, 1.0);
-    vec3 night = mix(vec3(0.012, 0.014, 0.075), vec3(0.030, 0.075, 0.27), t);
-    vec3 morning = mix(vec3(0.30, 0.105, 0.17), vec3(0.045, 0.10, 0.36), smoothstep(0.0, 0.75, t));
-    return mix(night, morning, uDawn * 0.8);
-  }
-  vec3 fog(vec3 c, vec3 p) {
-    float d = length(cameraPosition - p);
-    return mix(c, haze(p.y), 1.0 - exp(-d * d * 0.00024 - d * 0.0035));
-  }
-  // Things right in front of the camera dissolve, so they do not hide the ride.
-  void clearView(vec3 p) {
-    float grain = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
-    if (length(cameraPosition - p) < 5.0 + 6.0 * grain) discard;
-  }
-  float hash(vec3 p) { return fract(sin(dot(p, vec3(12.9898, 78.233, 37.719))) * 43758.5453); }
-  float noise(vec3 p) {
-    vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
-    return mix(mix(mix(hash(i), hash(i + vec3(1,0,0)), f.x), mix(hash(i + vec3(0,1,0)), hash(i + vec3(1,1,0)), f.x), f.y),
-               mix(mix(hash(i + vec3(0,0,1)), hash(i + vec3(1,0,1)), f.x), mix(hash(i + vec3(0,1,1)), hash(i + vec3(1,1,1)), f.x), f.y), f.z);
-  }`;
-
-const solidVertex = /* glsl */ `
-  varying vec3 vP; varying vec3 vN; varying vec3 vL;
-  void main() {
-    vec4 p = vec4(position, 1.0); vec3 n = normal;
-    #ifdef USE_INSTANCING
-      p = instanceMatrix * p; n = mat3(instanceMatrix) * n;
-    #endif
-    vL = position; vP = (modelMatrix * p).xyz; vN = normalize(mat3(modelMatrix) * n);
-    gl_Position = projectionMatrix * viewMatrix * vec4(vP, 1.0);
-  }`;
-
-// The soft parts: the floor of clouds, and everything that is not a light itself.
-const solidFragment = /* glsl */ `
-  ${lightCode}
-  uniform vec3 uColor;
-  varying vec3 vP; varying vec3 vN; varying vec3 vL;
-  void main() {
-    clearView(vP);
-    vec3 n = normalize(vN); if (!gl_FrontFacing) n = -n;
-    float a = noise(vP * 0.6) * 0.6 + noise(vP * 1.7) * 0.4;
-    n = normalize(n + (a - 0.5) * 0.7);
-    float rim = pow(1.0 - abs(dot(n, normalize(cameraPosition - vP))), 2.0);
-    vec3 c = uColor * (0.65 + a * 0.7 + rim * 0.5) * lightAt(vP, n);
-    gl_FragColor = vec4(fog(c, vP), 1.0);
-  }`;
-
-const fluffVertex = solidVertex.replace("varying vec3 vL;", "varying vec3 vL; attribute float aShade; varying float vS;").replace("vL = position;", "vL = position; vS = aShade;");
-const fluffFragment = /* glsl */ `
-  ${lightCode}
-  varying vec3 vP; varying vec3 vN; varying vec3 vL; varying float vS;
-  void main() {
-    clearView(vP);
-    vec3 n = normalize(vN), v = normalize(cameraPosition - vP);
-    float a = noise(vP * 0.9 + uTime * 0.05) * 0.55 + noise(vP * 2.3) * 0.3 + noise(vP * 5.1) * 0.15;
-    n = normalize(n + (vec3(a, noise(vP * 1.9 + 7.0), noise(vP * 2.1 + 3.0)) - 0.5) * 0.45);
-    float open = smoothstep(0.05, 0.95, vS * 0.9 + (a - 0.5) * 0.35 + 0.08);
-    float edge = pow(1.0 - abs(dot(n, v)), 2.5);
-    vec3 light = lightAt(vP, n);
-    vec3 c = mix(vec3(0.10, 0.07, 0.46), vec3(0.66, 0.80, 1.0), open) * light * (0.12 + 1.10 * open);
-    c += light * light * edge * open * 0.45;
-    gl_FragColor = vec4(fog(c, vP), 1.0);
-  }`;
-
-// Towers of servers: dark metal in rows, with small lights that blink.
-const towerFragment = /* glsl */ `
-  ${lightCode}
-  varying vec3 vP; varying vec3 vN; varying vec3 vL;
-  void main() {
-    clearView(vP);
-    vec3 n = normalize(vN);
-    float along = dot(vP, normalize(cross(n, vec3(0.0, 1.0, 0.0)) + 0.0001));
-    vec2 cell = vec2(along * 1.5, vP.y * 1.15), id = floor(cell), f = fract(cell);
-    float side = step(abs(n.y), 0.5);
-    float row = smoothstep(0.0, 0.10, f.y) * smoothstep(1.0, 0.90, f.y);
-    float door = smoothstep(0.0, 0.05, fract(along * 0.25)) * smoothstep(1.0, 0.95, fract(along * 0.25));
-    vec3 light = lightAt(vP, n);
-    vec3 c = vec3(0.22, 0.30, 0.44) * (0.30 + 0.70 * row * door) * light;
-    float h = hash(vec3(id, floor(n.x * 2.0) + n.z));
-    float on = step(0.72, h) * side * (0.55 + 0.45 * sin(uTime * (0.6 + h * 3.0) + h * 60.0));
-    vec2 q = (f - vec2(0.5, 0.5)) * vec2(1.0, 1.25);
-    float dot_ = smoothstep(0.17, 0.09, length(q - vec2(clamp(q.x, -0.18, 0.18) * step(0.9, h), 0.0)));
-    vec3 tint = h > 0.93 ? vec3(1.0, 0.32, 0.12) : h > 0.86 ? vec3(0.35, 1.0, 0.55) : vec3(0.15, 0.75, 1.0);
-    c += tint * dot_ * on * (0.16 + 0.55 * clamp(dot(light, vec3(0.5)), 0.0, 1.4) + uDawn * 0.6);
-    gl_FragColor = vec4(fog(c, vP), 1.0);
-  }`;
-
-// Cables with pulses of data that run through them.
-const cableFragment = /* glsl */ `
-  ${lightCode}
-  varying vec3 vP; varying vec3 vN; varying vec3 vL;
-  void main() {
-    clearView(vP);
-    vec3 n = normalize(vN), light = lightAt(vP, n);
-    float pulse = pow(0.5 + 0.5 * sin(atan(vL.y, vL.x) * 9.0 - uTime * 1.6 + vL.z), 24.0);
-    vec3 c = vec3(0.16, 0.20, 0.36) * light + vec3(0.1, 0.8, 1.0) * pulse * (0.35 + uDawn);
-    gl_FragColor = vec4(fog(c, vP), 1.0);
-  }`;
-
-// Small lamps and data packets glow when light comes near, like plankton does.
-const lampVertex = /* glsl */ `
-  uniform float uTime; uniform float uSway;
-  attribute vec3 aColor; attribute float aPhase;
-  varying vec3 vP; varying vec3 vN; varying vec3 vC; varying vec2 vUv; varying float vPhase;
-  void main() {
-    vec4 p = instanceMatrix * vec4(position, 1.0);
-    vec3 origin = instanceMatrix[3].xyz;
-    p.x += sin(uTime * 0.7 + origin.z * 0.3 + aPhase) * uSway; p.z += cos(uTime * 0.5 + origin.x * 0.3) * uSway * 0.6;
-    vP = p.xyz; vN = normalize(mat3(instanceMatrix) * normal); vC = aColor; vUv = uv; vPhase = aPhase;
-    gl_Position = projectionMatrix * viewMatrix * p;
-  }`;
-const lampFragment = /* glsl */ `
-  ${lightCode}
-  uniform float uBase;
-  varying vec3 vP; varying vec3 vN; varying vec3 vC; varying vec2 vUv; varying float vPhase;
-  void main() {
-    clearView(vP);
-    vec3 n = normalize(vN); if (!gl_FrontFacing) n = -n;
-    vec3 l = lightAt(vP, n);
-    float near = clamp(dot(l, vec3(0.5)) * 1.5, 0.0, 1.6);
-    float vein = 0.75 + 0.5 * vUv.y;
-    float twinkle = 0.8 + 0.2 * sin(uTime * 1.6 + vPhase * 9.0);
-    vec3 c = vC * vein * (uBase * twinkle + near * near * 0.55 + near * 0.3 + uDawn * 0.4);
-    gl_FragColor = vec4(fog(c, vP), 1.0);
-  }`;
-
-const deviceFragment = /* glsl */ `
-  ${lightCode}
-  uniform vec3 uTint; uniform vec3 uTint2; uniform float uBloom; uniform float uHover; uniform float uBad;
-  varying vec3 vP; varying vec3 vN; varying vec3 vL;
-  void main() {
-    clearView(vP);
-    vec3 n = normalize(vN); if (!gl_FrontFacing) n = -n;
-    float rim = pow(1.0 - abs(dot(n, normalize(cameraPosition - vP))), 1.7);
-    float ring = smoothstep(0.93, 0.98, sin(vL.y * 6.0 + 0.6));
-    float spots = ring * (0.25 + pow(0.5 + 0.5 * sin(atan(vL.x, vL.z) * 2.0 - uTime * 1.5 + vL.y), 4.0)); // light runs around it
-    vec3 tint = mix(uTint, uTint2, clamp(abs(vL.y) * 0.36 + 0.12 * sin(vL.x * 2.0), 0.0, 1.0));
-    vec3 asleep = vec3(0.42, 0.50, 0.66) * lightAt(vP, n) * (0.85 + ring) + vec3(0.05, 0.13, 0.34) * rim * 1.6;
-    vec3 h = normalize(normalize(cameraPosition - vP) + normalize(vec3(0.3, 0.9, 0.4)));
-    float shine = pow(max(dot(n, h), 0.0), 40.0);
-    vec3 awake = tint * tint * (0.30 + 0.35 * max(n.y, 0.0)) + tint * (rim * 0.85 + spots * 0.6 + 0.10) * (0.92 + 0.08 * sin(uTime * 2.0 + vP.x)) + shine * 0.5;
-    vec3 c = mix(asleep, awake, uBloom);
-    c += vec3(0.45, 0.9, 1.0) * uHover * (rim * 0.9 + 0.05) * (0.75 + 0.25 * sin(uTime * 4.0));
-    c = mix(c, vec3(1.0, 0.05, 0.12) * (0.25 + rim * 1.3) * (0.8 + 0.2 * sin(uTime * 7.0 + vP.y * 3.0)), uBad);
-    gl_FragColor = vec4(fog(c, vP), 1.0);
-  }`;
-
-// The cloud moves in a slow wave that grows towards its end.
-const wave = /* glsl */ `
-  uniform float uTime; uniform float uSpeed;
-  float waveY(float z, float x) {
-    float tail = smoothstep(-3.0, 10.0, z);
-    return sin(uTime * (1.5 + uSpeed) - z * 0.42) * (0.10 + tail * tail * 1.2) + sin(uTime * (1.2 + uSpeed * 0.7) - 0.6) * pow(max(abs(x) - 2.2, 0.0), 1.2) * 0.26;
-  }`;
-const cloudVertex = /* glsl */ `
-  ${wave}
-  attribute float aShade; varying vec3 vP; varying vec3 vN; varying vec3 vL; varying float vS;
-  void main() {
-    vec3 p = position;
-    p += normal * 0.06 * sin(uTime * 0.9 + p.x * 1.1 + p.z * 0.9 + p.y); // it breathes
-    p.y += waveY(p.z, p.x);
-    vL = position; vS = aShade; vP = (modelMatrix * vec4(p, 1.0)).xyz; vN = normalize(mat3(modelMatrix) * normal);
-    gl_Position = projectionMatrix * viewMatrix * vec4(vP, 1.0);
-  }`;
-// Light shines from the inside: the folds are deep blue, the round tops are bright.
-const cloudColor = /* glsl */ `
-  vec3 cloudColor(vec3 at, vec3 n, float open, float edge) {
-    float up = 0.5 + 0.5 * n.y;
-    float t = clamp(open * 0.80 + up * 0.42 - 0.26, 0.0, 1.0);
-    vec3 c = mix(vec3(0.015, 0.06, 0.42), vec3(0.02, 0.28, 0.78), smoothstep(0.0, 0.6, t));
-    c = mix(c, vec3(0.20, 0.76, 0.96), smoothstep(0.5, 1.05, t) * 0.85);
-    c += vec3(0.10, 0.75, 1.0) * edge * 0.35;
-    c = mix(c, c * vec3(1.9, 1.15, 0.95) + vec3(0.10, 0.03, 0.02), uDawn * 0.35 * up);
-    // Quiet lightning inside
-    float flash = smoothstep(0.66, 0.90, noise(vec3(at.xz * 0.30, floor(uTime * 1.4) * 3.7))) * exp(-3.5 * fract(uTime * 1.4));
-    return (c + vec3(0.55, 0.75, 1.0) * flash * 0.75 * (1.2 - open)) * uGlow;
-  }`;
-const cloudFragment = /* glsl */ `
-  ${lightCode}
-  ${cloudColor}
-  varying vec3 vP; varying vec3 vN; varying vec3 vL; varying float vS;
-  void main() {
-    float a = noise(vL * 1.6 + uTime * 0.12) * 0.5 + noise(vL * 3.7 - uTime * 0.1) * 0.3 + noise(vL * 8.0) * 0.2;
-    vec3 n = normalize(vN + (vec3(a, noise(vL * 3.1 + 9.0), noise(vL * 2.9 + 4.0)) - 0.5) * 0.4);
-    float edge = pow(1.0 - max(dot(n, normalize(cameraPosition - vP)), 0.0), 1.8);
-    vec3 c = cloudColor(vL, n, clamp(vS + (a - 0.5) * 0.7, 0.0, 1.0), edge);
-    // Data runs through it as small sparks
-    c += vec3(0.6, 1.0, 0.9) * smoothstep(0.90, 0.95, noise(vL * 5.5 + vec3(0.0, 0.0, -uTime * 1.5))) * 0.7;
-    gl_FragColor = vec4(c, 1.0);
-  }`;
-// Loose mist around it, so that it has no hard edge
-const mistVertex = /* glsl */ `
-  ${wave}
-  uniform float uScale; attribute float aSize; varying vec3 vL; varying vec3 vN; varying float vZ;
-  void main() {
-    vec3 p = position + normal * (0.12 + 0.10 * sin(uTime * 0.6 + aSize * 50.0));
-    p.y += waveY(p.z, p.x);
-    vec4 v = modelViewMatrix * vec4(p, 1.0);
-    vL = position; vN = normalize(mat3(modelMatrix) * normal); vZ = aSize;
-    gl_PointSize = aSize * uScale * 1.65 / -v.z; gl_Position = projectionMatrix * v;
-  }`;
-const mistFragment = /* glsl */ `
-  ${lightCode}
-  ${cloudColor}
-  varying vec3 vL; varying vec3 vN; varying float vZ;
-  void main() {
-    vec2 q = gl_PointCoord - 0.5;
-    float d = length(q) * 2.0 + (noise(vec3(q * 5.0, vZ * 40.0 + uTime * 0.12)) - 0.5) * 0.9;
-    float a = smoothstep(1.0, 0.1, d) * smoothstep(1.0, 0.75, length(q) * 2.0) * 0.32;
-    if (a < 0.01) discard;
-    gl_FragColor = vec4(cloudColor(vL, normalize(vN + vec3(q.x, -q.y, 0.0)), 0.68, 0.15), a);
-  }`;
-
-const dotVertex = /* glsl */ `
-  uniform float uTime; uniform vec3 uCenter; uniform float uScale;
-  attribute float aSize; attribute vec3 aColor; varying vec3 vC; varying float vA;
-  void main() {
-    vec3 p = position + vec3(sin(uTime * 0.3 + position.y * 7.0), sin(uTime * 0.23 + position.x * 5.0), cos(uTime * 0.27 + position.z)) * 1.2;
-    p = mod(p - uCenter + 35.0, 70.0) - 35.0 + uCenter; // the dots follow the ride without an end
-    vec4 v = viewMatrix * vec4(p, 1.0);
-    vA = (0.45 + 0.55 * sin(uTime * 1.3 + aSize * 40.0)) * smoothstep(38.0, 12.0, -v.z) * smoothstep(1.0, 4.0, -v.z);
-    vC = aColor; gl_PointSize = aSize * uScale / -v.z; gl_Position = projectionMatrix * v;
-  }`;
-const burstVertex = /* glsl */ `
-  uniform float uAge; uniform float uScale;
-  attribute float aSize; attribute vec3 aColor; varying vec3 vC; varying float vA;
-  void main() {
-    float t = 1.0 - exp(-uAge * 2.2);
-    vec3 p = position * t * 9.0 + vec3(0.0, uAge * 0.7 - uAge * uAge * 0.12, 0.0);
-    vec4 v = modelViewMatrix * vec4(p, 1.0);
-    vA = smoothstep(3.2, 0.6, uAge); vC = aColor;
-    gl_PointSize = aSize * uScale / -v.z; gl_Position = projectionMatrix * v;
-  }`;
-const tipVertex = /* glsl */ `
-  ${wave}
-  uniform float uScale; attribute float aT; attribute float aPhase; varying vec3 vC; varying float vA;
-  void main() {
-    vec3 p = position + vec3(sin(uTime * 1.1 + aPhase - aT * 2.0), cos(uTime * 0.9 + aPhase * 2.0 - aT * 2.0), 0.0) * aT * aT * 0.9;
-    p.y += waveY(position.z * 0.6, 0.0);
-    vec4 v = modelViewMatrix * vec4(p, 1.0); vC = vec3(0.12, 0.85, 1.0); vA = 1.0;
-    gl_PointSize = 1.1 * uScale / -v.z; gl_Position = projectionMatrix * v;
-  }`;
-const dotFragment = /* glsl */ `
-  varying vec3 vC; varying float vA;
-  void main() {
-    float d = length(gl_PointCoord - 0.5) * 2.0;
-    float a = pow(max(1.0 - d, 0.0), 2.2) + smoothstep(0.32, 0.12, d) * 0.8;
-    gl_FragColor = vec4(vC * a * vA, a * vA);
-  }`;
-const cableEndVertex = tipVertex.replace(/gl_PointSize[^;]*;/, "").replace("vA = 1.0", "vA = 0.25 + aT * 0.75");
-const cableEndFragment = "varying vec3 vC; varying float vA; void main() { gl_FragColor = vec4(vC * vA * 0.55, vA); }";
-const beamFragment = /* glsl */ `
-  uniform float uTime; varying vec3 vP; varying vec3 vN; varying vec3 vL;
-  void main() {
-    float edge = pow(abs(dot(normalize(vN), normalize(cameraPosition - vP))), 2.0);
-    float rays = 0.65 + 0.35 * sin(atan(vL.x, vL.z) * 7.0 + uTime * 0.25);
-    float a = edge * rays * smoothstep(-22.0, -4.0, vL.y) * 0.16;
-    gl_FragColor = vec4(vec3(0.45, 0.75, 1.0) * a, a);
-  }`;
-
-const skyFragment = /* glsl */ `
-  ${lightCode}
-  varying vec3 vP; varying vec3 vN; varying vec3 vL;
-  void main() {
-    vec3 d = normalize(vL);
-    float rays = noise(vec3(atan(d.x, d.z) * 9.0, 0.0, uTime * 0.05)) * smoothstep(0.02, 0.6, d.y) * smoothstep(1.0, 0.5, d.y);
-    float s = max(dot(d, normalize(vec3(sun.x, 0.10, sun.z))), 0.0);
-    vec3 rise = vec3(1.0, 0.38, 0.22) * (pow(s, 5.0) * 0.55 + pow(s, 60.0) * 0.9) + vec3(1.0, 0.80, 0.50) * smoothstep(0.9965, 0.9985, s) * 1.6;
-    gl_FragColor = vec4(haze(d.y * 70.0) + vec3(0.03, 0.10, 0.20) * rays + rise * uDawn, 1.0);
-  }`;
-
-// --- Shapes ---
-
-const lathe = (points: [number, number][], steps = 20) => new THREE.LatheGeometry(points.map(([r, y]) => new THREE.Vector2(r, y)), steps);
-const tube = (points: THREE.Vector3[], radius: number, steps = 14) => new THREE.TubeGeometry(new THREE.CatmullRomCurve3(points), steps, radius, 6);
-const merge = (parts: THREE.BufferGeometry[]) => mergeGeometries(parts.map((p) => (p.index ? p.toNonIndexed() : p)))!;
-
-const box = (w: number, h: number, d: number, x = 0, y = 0, z = 0) => new THREE.BoxGeometry(w, h, d).translate(x, y, z);
-
-// The cloud that the player rides: a big round front, one wing on each side, and a tail.
-const body: Puff[] = [
-  [0, 0, -3.2, 1.9], [0, 0.3, -1.0, 2.2], [0, 0.1, 1.5, 1.95], [0, 0, 3.8, 1.5], [0, 0, 5.8, 1.1], [0, 0.05, 7.5, 0.8], [0, 0.1, 8.9, 0.6],
-  [-1.2, 0, -3.9, 1.1], [1.2, 0, -3.9, 1.1], [-1.5, 0.5, -0.6, 1.3], [1.6, 0.4, 0.2, 1.3],
-  ...[-1, 1].flatMap((side): Puff[] => [
-    [side * 2.7, 0.1, -1.2, 1.15], [side * 2.6, 0, 0.6, 1.25], [side * 2.3, -0.1, 2.3, 1.0], [side * 3.8, 0.05, -0.6, 1.05], [side * 3.7, -0.05, 1.1, 1.0], [side * 3.2, -0.1, 2.6, 0.75],
-    [side * 4.9, 0, 0.2, 0.9], [side * 4.7, -0.1, 1.7, 0.75], [side * 5.9, -0.05, 1.2, 0.7], [side * 5.7, -0.1, 2.4, 0.5], [side * 6.7, -0.05, 2.3, 0.5], [side * 7.2, 0, 3.2, 0.34],
-  ]),
-  [-1.0, 0.1, 9.6, 0.62], [1.0, 0.1, 9.6, 0.62], [-1.9, 0.1, 10.3, 0.52], [1.9, 0.1, 10.3, 0.52], [-2.8, 0.1, 11.2, 0.36], [2.8, 0.1, 11.2, 0.36],
+// The layers of the picture, from the back to the front. depth says how much a layer moves with the camera.
+interface Layer { depth: number; top: number; height: number; night: Palette; day: Palette; size: [number, number]; rows: number }
+const seas: Layer[] = [
+  { depth: 0.22, top: -92, height: 330, size: [34, 66], rows: 3, night: ["#2b4aa6", "#1b2f7c", "#121f5c"], day: ["#ffd3c0", "#f2a3b8", "#c07ac0"] },
+  { depth: 0.5, top: -44, height: 340, size: [40, 82], rows: 3, night: ["#3458c2", "#1a2f86", "#0d1652"], day: ["#ffe0d2", "#e99ac4", "#9a62bd"] },
+  { depth: 1, top: 4, height: 420, size: [46, 92], rows: 4, night: ["#4672e0", "#1d369a", "#0a114a"], day: ["#fff0e6", "#e7a2d6", "#8156b8"] },
+  { depth: 1.45, top: 150, height: 420, size: [70, 130], rows: 3, night: ["#23429e", "#101f63", "#060a30"], day: ["#f3c3e4", "#a871cc", "#523a94"] },
 ];
 
-interface Part {
-  geometry: THREE.BufferGeometry;
-  at: THREE.Vector3;
-  rise: number; // how far it moves up when the device wakes up
-  spin: number;
-  size: number;
-}
-interface DeviceShape {
-  parts: Part[];
-  height: number;
-  colors: [number, number];
-}
+// The cloud that the player rides, with two small clouds that follow it
+const body: [x: number, y: number, r: number][] = [
+  [-228, 22, 10], [-196, 24, 17], [-154, 24, 25], [122, 24, 28], [-92, 34, 32], [92, 34, 30], [-46, 38, 35], [48, 38, 35], [2, 40, 37], [-116, 6, 44], [88, 4, 48], [-70, -20, 56], [44, -28, 58], [-14, -36, 68],
+];
 
-// The devices look like what they are: disks, a bucket, a rack, a network and a key.
-function deviceShape(group: string, random: () => number): DeviceShape {
-  const part = (geometry: THREE.BufferGeometry, y: number, rise = 0, spin = 0, x = 0, z = 0, size = 1): Part => ({ geometry, at: V(x, y, z), rise, spin, size });
-
-  if (group === "Databases") {
-    const disk = lathe([[0, 0], [1.75, 0], [1.9, 0.12], [1.9, 0.85], [1.75, 0.97], [1.3, 0.97], [1.2, 0.86], [0, 0.86]], 36);
-    return { parts: [0, 1, 2].map((i) => part(disk, 0.3 + i * 1.08, i * 0.5, i % 2 ? -0.5 : 0.5)), height: 4.6, colors: [0x04c9c0, 0x6dff8f] };
-  }
-  if (group === "Storage") {
-    const bucket = lathe([[0, 0], [1.25, 0], [1.32, 0.1], [1.95, 2.6], [2.12, 2.65], [2.12, 2.85], [1.85, 2.85], [1.2, 0.25], [0, 0.25]], 32);
-    const handle = new THREE.TorusGeometry(1.95, 0.09, 8, 30, Math.PI).rotateX(0.5).translate(0, 2.7, 0);
-    const files = Array.from({ length: 6 }, (_, i) => part(box(0.72, 0.72, 0.72), 1.5 + (i % 3) * 0.35, 1.5 + i * 0.42, 0.8 - (i % 2) * 1.6, Math.cos(i * 2.1) * 0.75, Math.sin(i * 2.1) * 0.75, 0.7 + random() * 0.4));
-    return { parts: [part(merge([bucket, handle]), 0.2), ...files], height: 4.7, colors: [0xffa62b, 0xe8309c] };
-  }
-  if (group === "Servers") {
-    const frame = merge([box(0.18, 4.5, 2, -1.5, 2.25), box(0.18, 4.5, 2, 1.5, 2.25), box(3.2, 0.18, 2, 0, 4.5), box(3.2, 0.18, 2, 0, 0.05)]);
-    const blade = merge([box(2.7, 0.72, 1.8), box(0.9, 0.12, 0.1, 0.6, 0, 0.95), box(0.16, 0.16, 0.1, -1.05, 0, 0.95), box(0.16, 0.16, 0.1, -0.75, 0, 0.95)]);
-    return { parts: [part(frame, 0.2), ...[0, 1, 2, 3].map((i) => ({ ...part(blade, 0.95 + i * 1.03), spin: 0 }))], height: 4.9, colors: [0xff7a12, 0xffd84a] };
-  }
-  if (group === "Network") {
-    const nodes = [V(0, 2.4, 0), V(-1.9, 1.2, 0.5), V(1.8, 1.1, 0.7), V(-1.5, 3.7, -0.4), V(1.6, 3.8, 0.2), V(0.1, 0.8, -1.5), V(0.2, 4.7, -0.6)];
-    const wires = nodes.slice(1).map((n) => tube([nodes[0], nodes[0].clone().lerp(n, 0.5), n], 0.09, 6));
-    wires.push(tube([nodes[1], nodes[3]], 0.05, 6), tube([nodes[2], nodes[4]], 0.05, 6), tube([nodes[3], nodes[6]], 0.05, 6), tube([nodes[4], nodes[6]], 0.05, 6));
-    const balls = nodes.map((n, i) => new THREE.SphereGeometry(i === 0 ? 0.85 : 0.46, 20, 14).translate(n.x, n.y, n.z));
-    return { parts: [part(merge([...wires, ...balls]), 0.2, 0.4, 0.35)], height: 5.2, colors: [0x3b66ff, 0xa58bff] };
-  }
-  if (group === "Permissions") {
-    const key = merge([
-      new THREE.TorusGeometry(1.05, 0.3, 12, 30).translate(0, 3.6, 0), box(0.42, 2.7, 0.42, 0, 1.35), box(0.85, 0.36, 0.42, 0.55, 0.3), box(0.62, 0.36, 0.42, 0.45, 0.95),
-    ]);
-    return { parts: [part(key, 0.3, 0.7, 0.8)], height: 5.1, colors: [0x9a3dff, 0xff7fe2] };
-  }
-  const cubes = Array.from({ length: 5 }, (_, i) => part(box(1.3, 1.3, 1.3), 0.8 + i * 0.75, i * 0.2, 0.4, Math.cos(i * 2.4) * 0.9, Math.sin(i * 2.4) * 0.9, 1 - i * 0.12));
-  return { parts: cubes, height: 4.6, colors: [0x1fc4ff, 0xc4f6ff] };
-}
-
-interface Device {
-  info: DeviceInfo;
-  at: THREE.Vector3;
-  top: THREE.Vector3;
-  color: THREE.Color;
-  uniforms: Record<string, THREE.IUniform>;
-  parts: (Part & { mesh: THREE.Object3D })[];
-  bloom: number;
-  bad: number;
-  hover: number;
-  shake: number;
-  waitUntil: number; // the fix is still on its way
-}
+interface Device { info: DeviceInfo; lift: number; x: number; y: number; bloom: number; bad: number; hover: number; shake: number; waitUntil: number; color: string }
+interface Dot { x: number; y: number; vx: number; vy: number; age: number; life: number; size: number; color: string }
+interface Flying { from: { x: number; y: number }; to: Device; age: number; right: boolean; block: Block }
+interface Falling { x: number; y: number; vx: number; vy: number; turn: number; age: number; block: Block }
 
 export function createWorld(canvas: HTMLCanvasElement, labels: HTMLElement[], infos: DeviceInfo[], seed: string, onNear: (address: string) => void): World {
-  const random = randomFrom(seed);
+  const pen = canvas.getContext("2d", { alpha: false })!;
+  if (!pen) throw new Error("no 2D canvas");
   const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
-  const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: "high-performance" });
-  renderer.toneMapping = THREE.NeutralToneMapping;
-  renderer.toneMappingExposure = 1.1;
-  const scene = new THREE.Scene();
-  const camera = new THREE.PerspectiveCamera(58, 1, 0.3, 260);
-  const composer = new EffectComposer(renderer);
-  const bloom = new UnrealBloomPass(new THREE.Vector2(256, 256), 0.42, 0.75, 0.74);
-  composer.addPass(new RenderPass(scene, camera));
-  composer.addPass(bloom);
-  composer.addPass(new OutputPass());
+  const random = randomFrom(seed);
 
-  // Uniforms that every material shares.
-  const shared = {
-    uTime: { value: 0 }, uRide: { value: V(0, 6, 8) }, uGlow: { value: 1 }, uDawn: { value: 0 }, uSpeed: { value: 0 }, uScale: { value: 400 }, uCenter: { value: V(0, 0, 0) },
-    uLights: { value: Array.from({ length: maxLights }, () => new THREE.Vector4()) },
-    uColors: { value: Array.from({ length: maxLights }, () => new THREE.Color(0)) },
-  };
-  const material = (vertexShader: string, fragmentShader: string, uniforms: Record<string, THREE.IUniform> = {}, options: THREE.ShaderMaterialParameters = {}) =>
-    new THREE.ShaderMaterial({ vertexShader, fragmentShader, uniforms: { ...shared, ...uniforms }, side: THREE.DoubleSide, ...options });
-  const glow = { transparent: true, depthWrite: false, blending: THREE.AdditiveBlending } as const;
-  const solid = (color: number) => material(solidVertex, solidFragment, { uColor: { value: new THREE.Color(color) } });
-
-  // --- The inside of the cloud ---
-  const step = infos.length > 20 ? 9 : 14;
-  const end = -(24 + infos.length * step);
-  const length = 70 - end + 50;
-  const middle = (50 + end - 70) / 2;
-
-  const fluff = material(fluffVertex, fluffFragment);
-  const ground = new THREE.PlaneGeometry(130, length + 60, 104, Math.round((length + 60) / 1.25)).rotateX(-Math.PI / 2).translate(0, 0, middle);
-  const groundAt = ground.attributes.position;
-  const folds = new Float32Array(groundAt.count);
-  for (let i = 0; i < groundAt.count; i++) {
-    const x = groundAt.getX(i), z = groundAt.getZ(i), big = billow(x, z, 9), small = billow(x + 40, z, 3.4);
-    folds[i] = clamp(big * 0.70 + small * 0.55 - 0.20, 0, 1);
-    groundAt.setY(i, groundY(x, z) - 3.4 + big * 3.4 + small * 1.5);
-  }
-  ground.setAttribute("aShade", new THREE.BufferAttribute(folds, 1));
-  ground.computeVertexNormals();
-  scene.add(new THREE.Mesh(ground, fluff));
-
-  const sky = new THREE.Mesh(new THREE.SphereGeometry(200, 24, 16), material(solidVertex, skyFragment, {}, { depthWrite: false }));
-  sky.frustumCulled = false;
-  sky.renderOrder = -1;
-  scene.add(sky);
-
-  const place = new THREE.Object3D();
-  const instances = (geometry: THREE.BufferGeometry, mat: THREE.Material, count: number, setup: (i: number) => void) => {
-    const mesh = new THREE.InstancedMesh(geometry, mat, count);
-    mesh.frustumCulled = false;
-    for (let i = 0; i < count; i++) {
-      place.position.set(0, 0, 0); place.rotation.set(0, 0, 0); place.scale.setScalar(1);
-      setup(i);
-      place.updateMatrix();
-      mesh.setMatrixAt(i, place.matrix);
-    }
-    scene.add(mesh);
-    return mesh;
-  };
-  const somewhereZ = () => 45 - random() * length;
-
-  // Towers of servers on both sides of the path
-  instances(new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0), material(solidVertex, towerFragment), Math.round(length / 4.5), (i) => {
-    const z = 45 - (i + random()) * 4.5;
-    const side = i % 2 ? 1 : -1;
-    const far = random() ** 1.5;
-    const x = pathX(z) + side * (23 + far * 30);
-    place.position.set(x, -6, z);
-    place.rotation.y = pathTurn(z) + (random() - 0.5) * 0.5;
-    place.scale.set(5 + random() * 5, 22 + random() * 48, 5 + random() * 5);
-  });
-
-  // Heaps of cloud on the floor, in three shapes
-  const heaps = [0, 1, 2].map(() => {
-    const parts: Puff[] = Array.from({ length: 6 }, (_, i) => [Math.cos(i * 1.9) * (i ? 1.15 : 0), i ? 0 : 0.35, Math.sin(i * 1.9) * (i ? 1 : 0), i ? 0.6 + random() * 0.35 : 1.15]);
-    return cloudShape(fluffy(parts, random, 16), 0.13, 0.14);
-  });
-  for (const heap of heaps) instances(heap, fluff, Math.round(length * 0.35), () => {
-    const z = 50 - random() * length;
-    const x = pathX(z) + (random() < 0.5 ? -1 : 1) * (9 + random() ** 0.8 * 38);
-    const size = 1 + random() * 2.4 * Math.min(1, Math.abs(x - pathX(z)) / 20);
-    place.position.set(x, groundY(x, z) - size * 0.2, z);
-    place.rotation.y = random() * 6;
-    place.scale.set(size * 1.15, size, size * 1.15);
-  });
-
-  // Bundles of cables that bend over the path, so the cloud flies through them
-  const bundle = merge([[17, 0, 0.55], [18.1, 0.9, 0.4], [17.6, -0.9, 0.42], [18.6, -0.2, 0.3]].map(([radius, z, thick]) => {
-    const g = new THREE.TorusGeometry(radius, thick, 8, 60, Math.PI).translate(0, 0, z);
-    const at = g.attributes.position;
-    for (let i = 0; i < at.count; i++) {
-      const a = Math.atan2(at.getY(i), at.getX(i));
-      at.setZ(i, at.getZ(i) + Math.sin(a * 3 + radius) * 1.6);
-      at.setY(i, at.getY(i) * (1.02 + 0.07 * Math.sin(a * 7 + radius * 2)));
-    }
-    g.computeVertexNormals();
-    return g;
+  const gap = infos.length > 20 ? 290 : 370;
+  const devices: Device[] = infos.map((info, i) => ({
+    info, x: 480 + i * gap + (random() - 0.5) * 50, y: (random() - 0.5) * 34, lift: 0, bloom: 0, bad: 0, hover: 0, shake: 0, waitUntil: 0, color: deviceColors(info.group)[0],
   }));
-  instances(bundle, material(solidVertex, cableFragment), Math.max(1, Math.floor(length / 46)), (i) => {
-    const z = 4 - i * 46;
-    place.position.set(pathX(z), -1, z);
-    place.rotation.y = pathTurn(z) + (random() - 0.5) * 0.4;
-    place.scale.setScalar(1.05 + random() * 0.2);
-  });
+  const end = devices[devices.length - 1].x + 420;
+  const find = (address: string | null) => devices.find((d) => d.info.address === address);
 
-  const colored = (mesh: THREE.InstancedMesh, colors: THREE.Color[]) => {
-    const values = new Float32Array(mesh.count * 3), phase = new Float32Array(mesh.count);
-    for (let i = 0; i < mesh.count; i++) {
-      colors[Math.floor(random() * colors.length)].clone().multiplyScalar(0.6 + random() * 0.6).toArray(values, i * 3);
-      phase[i] = random() * 6;
+  // --- Pictures that are painted once for each window size ---
+  let scale = 1, width = 1, height = 1, base = 1, density = 1; // width, height and base are in the units of the drawing
+  let sea: { night: HTMLCanvasElement; day: HTMLCanvasElement }[] = [];
+  let towers: { night: HTMLCanvasElement; day: HTMLCanvasElement }[] = [];
+  let puffs: HTMLCanvasElement[] = [];
+  let seats: { night: HTMLCanvasElement; day: HTMLCanvasElement }[] = [];
+  const glows = new Map<string, HTMLCanvasElement>();
+  const glowOf = (color: string) => {
+    let glow = glows.get(color);
+    if (!glow) {
+      glow = picture(128, 128, 1, (p) => {
+        const g = p.createRadialGradient(64, 64, 0, 64, 64, 64);
+        g.addColorStop(0, color); g.addColorStop(0.25, color + "88"); g.addColorStop(0.6, color + "22"); g.addColorStop(1, color + "00");
+        p.fillStyle = g;
+        p.fillRect(0, 0, 128, 128);
+      });
+      glows.set(color, glow);
     }
-    mesh.geometry.setAttribute("aColor", new THREE.InstancedBufferAttribute(values, 3));
-    mesh.geometry.setAttribute("aPhase", new THREE.InstancedBufferAttribute(phase, 1));
+    return glow;
   };
-  const palette = (...hex: number[]) => hex.map((h) => new THREE.Color(h));
 
-  // Curtains of warning lamps that hang down on their cables
-  const perVine = 18;
-  const vines = Math.round(length * 0.85);
-  let vine = { x: 0, y: 0, z: 0, gap: 0, turn: 0 };
-  let curtain = { x: 0, z: 0, top: 0 };
-  const strings: { x: number; y: number; z: number; long: number }[] = [];
-  colored(
-    instances(new THREE.CapsuleGeometry(0.17, 0.28, 4, 10), material(lampVertex, lampFragment, { uBase: { value: 0.035 }, uSway: { value: 0.12 } }), vines * perVine, (i) => {
-      const n = i % perVine;
-      if (n === 0) {
-        if (i % (perVine * 9) === 0) {
-          const z = somewhereZ(), side = random() < 0.5 ? -1 : 1;
-          curtain = { x: pathX(z) + side * (12 + random() * 14), z, top: 17 + random() * 9 };
+  function paintAll() {
+    const above = (layer: Layer) => layer.size[1] * 0.65; // room for the highest puffs
+    const both = (w: number, h: number, name: string, paint: (p: Pen, day: boolean, random: () => number) => void) => {
+      const [night, day] = [false, true].map((d) => picture(w, h, density, (p) => paint(p, d, randomFrom(seed + name))));
+      return { night, day };
+    };
+    sea = seas.map((layer, n) => both(tileWidth, layer.height + above(layer), "sea" + n, (p, day, random) => {
+      const colors = day ? layer.day : layer.night;
+      const fill = p.createLinearGradient(0, 60, 0, layer.height);
+      fill.addColorStop(0, colors[2] + "00"); fill.addColorStop(0.45, colors[2]); fill.addColorStop(1, colors[2]);
+      p.fillStyle = fill;
+      p.fillRect(0, 0, tileWidth, layer.height + above(layer));
+      for (let row = 0; row < layer.rows; row++) {
+        const count = Math.round(tileWidth / layer.size[1] / 1.05);
+        for (let i = 0; i < count; i++) {
+          const r = mix(layer.size[0], layer.size[1], random()), x = ((i + random() * 0.9) / count) * tileWidth, y = layer.size[1] * 1.75 + row * layer.size[1] * 0.85 + random() * 26;
+          const seeds = String(random());
+          for (const shift of [-tileWidth, 0, tileWidth]) if (x + shift > -200 && x + shift < tileWidth + 200) heap(p, x + shift, y, r, colors, randomFrom(seeds));
         }
-        vine = { x: curtain.x + (random() - 0.5) * 8, y: curtain.top + random() * 4, z: curtain.z + (random() - 0.5) * 7, gap: 0.6 + random() * 0.4, turn: random() * 6 };
-        strings.push({ x: vine.x, y: vine.y, z: vine.z, long: perVine * vine.gap });
       }
-      place.position.set(vine.x, vine.y - n * vine.gap - random() * 0.2, vine.z);
-      place.scale.setScalar(0.75 + random() * 0.6);
-    }),
-    palette(0xff2412, 0xff3f16, 0xff1a3a, 0xff7a22),
-  );
-  instances(new THREE.CylinderGeometry(0.035, 0.035, 1, 5), solid(0x54668f), strings.length, (i) => {
-    const s = strings[i];
-    place.position.set(s.x, s.y + 12 - s.long / 2, s.z);
-    place.scale.y = s.long + 24;
-  });
-
-  // Packets of data that rest in patches on the floor
-  let patch = { x: 0, z: 0, size: 0 };
-  colored(
-    instances(new THREE.BoxGeometry(0.3, 0.3, 0.3), material(lampVertex, lampFragment, { uBase: { value: 0.03 }, uSway: { value: 0.06 } }), Math.round(length * 13), (i) => {
-      if (i % 45 === 0) {
-        const z = somewhereZ();
-        patch = { x: pathX(z) + (random() - 0.5) * 42, z, size: 2 + random() * 4.5 };
+    }));
+    // Two rows of server towers in the distance
+    towers = [0, 1].map((n) => both(tileWidth, 640, "tower" + n, (p, day, random) => {
+      for (let x = 20; x < tileWidth - 90; ) {
+        const w = 58 + random() * 74, h = 230 + random() * (n ? 380 : 300), top = 640 - h;
+        const g = p.createLinearGradient(0, top, 0, 640);
+        const [a, b] = day ? (n ? ["#7a4f9e", "#c983b4"] : ["#c987b8", "#f0b3b8"]) : n ? ["#101a52", "#1c3182"] : ["#16256a", "#22398c"];
+        g.addColorStop(0, a); g.addColorStop(1, b);
+        p.fillStyle = g;
+        p.beginPath(); p.roundRect(x, top, w, h + 20, [8, 8, 0, 0]); p.fill();
+        p.fillStyle = day ? "#ffe2c840" : "#7fb4ff18";
+        p.fillRect(x + w - 7, top + 6, 3, h);
+        for (let y = top + 16; y < 620; y += 15) {
+          p.fillStyle = day ? "#5b3a8a2e" : "#050a2c66";
+          p.beginPath(); p.roundRect(x + 8, y, w - 22, 9, 2); p.fill();
+          for (let k = x + 13; k < x + w - 20; k += 9) if (random() < 0.2) {
+            const c = random();
+            p.fillStyle = c > 0.9 ? "#ff7a4d" : c > 0.74 ? "#6dffa8" : "#6fe0ff";
+            p.globalAlpha = n ? 0.9 : 0.55;
+            p.fillRect(k, y + 3, c > 0.6 ? 6 : 3, 3);
+            p.globalAlpha = 1;
+          }
+        }
+        x += w + 26 + random() * (n ? 190 : 80);
       }
-      const a = random() * 6.283, r = Math.sqrt(random()) * patch.size;
-      const x = patch.x + Math.cos(a) * r, z = patch.z + Math.sin(a) * r;
-      place.position.set(x, groundY(x, z) + 0.5 + random() ** 2 * 1.6, z);
-      place.rotation.set(random() * 3, random() * 3, 0);
-      place.scale.setScalar(0.6 + random() * 1.3);
-    }),
-    palette(0x9dff2e, 0xd8ff3a, 0x4dff6a, 0x1effc8),
-  );
-  const dots = (count: number, vertex: string, spread: number, colors: THREE.Color[], sizes: [number, number], uniforms: Record<string, THREE.IUniform> = {}) => {
-    const g = new THREE.BufferGeometry();
-    const position = new Float32Array(count * 3), color = new Float32Array(count * 3), size = new Float32Array(count);
-    for (let i = 0; i < count; i++) {
-      V(random() - 0.5, random() - 0.5, random() - 0.5).multiplyScalar(spread).toArray(position, i * 3);
-      colors[i % colors.length].toArray(color, i * 3);
-      size[i] = mix(sizes[0], sizes[1], random() ** 3);
-    }
-    g.setAttribute("position", new THREE.BufferAttribute(position, 3));
-    g.setAttribute("aColor", new THREE.BufferAttribute(color, 3));
-    g.setAttribute("aSize", new THREE.BufferAttribute(size, 1));
-    const points = new THREE.Points(g, material(vertex, dotFragment, uniforms, glow));
-    points.frustumCulled = false;
-    scene.add(points);
-    return points;
-  };
-  dots(650, dotVertex, 70, palette(0x7ff6ff, 0x9dffd0, 0xfff1a8, 0x6aa8ff), [0.12, 0.65]);
-
-  // --- Devices ---
-  const devices: Device[] = infos.map((info, i) => {
-    const z = -(18 + i * step + random() * 3);
-    const side = i % 2 ? 1 : -1;
-    const x = pathX(z) + side * (infos.length === 1 ? 6 : 9 + random() * 3);
-    const shape = deviceShape(info.group, random);
-    const size = 1.6;
-    const color = new THREE.Color(shape.colors[0]).lerp(new THREE.Color(shape.colors[1]), 0.35);
-    const uniforms = { uTint: { value: new THREE.Color(shape.colors[0]) }, uTint2: { value: new THREE.Color(shape.colors[1]) }, uBloom: { value: 0 }, uHover: { value: 0 }, uBad: { value: 0 } };
-    const look = material(solidVertex, deviceFragment, uniforms);
-    const group = new THREE.Group();
-    group.position.set(x, groundY(x, z) + 0.9, z);
-    group.rotation.y = Math.atan2(pathX(z) - x, 14); // the front looks at the path
-    group.scale.setScalar(size);
-    const parts = shape.parts.map((p) => {
-      const mesh = new THREE.Mesh(p.geometry, look);
-      group.add(mesh);
-      return { ...p, mesh };
-    });
-    // Each device stands on its own small cloud.
-    const stand = new THREE.Mesh(heaps[i % 3], fluff);
-    stand.position.y = -0.85;
-    stand.scale.set(1.6, 0.6, 1.6);
-    group.add(stand);
-    if (info.open) {
-      const beam = new THREE.Mesh(new THREE.CylinderGeometry(1.2, 3.2, 44, 24, 1, true), material(solidVertex, beamFragment, {}, glow));
-      beam.position.y = 21;
-      group.add(beam);
-    }
-    scene.add(group);
-    return { info, at: group.position, top: group.position.clone().add(V(0, shape.height * size, 0)), color, uniforms, parts, bloom: 0, bad: 0, hover: 0, shake: 0, waitUntil: 0 };
-  });
-  const find = (address: string | null) => devices.find((p) => p.info.address === address);
-
-  // --- The cloud that the player rides ---
-  const ride = new THREE.Group();
-  ride.rotation.order = "YXZ";
-  ride.position.set(pathX(12), 40, 12); // the level starts with a dive
-  const cloud = cloudShape(fluffy(body, random), 0.17);
-  ride.add(new THREE.Mesh(cloud, material(cloudVertex, cloudFragment)));
-  const mist = new THREE.BufferGeometry(), mistAt: number[] = [], mistOut: number[] = [], mistSize: number[] = [];
-  const cloudAt = cloud.attributes.position, cloudOut = cloud.attributes.normal;
-  let back = 0; // the height of the place where the rider sits
-  for (let i = 0; i < cloudAt.count; i++) if (Math.hypot(cloudAt.getX(i), cloudAt.getZ(i) + 1.2) < 0.35) back = Math.max(back, cloudAt.getY(i));
-  for (let i = 0; i < 520; i++) {
-    const k = Math.floor(random() * cloudAt.count), wide = Math.abs(cloudAt.getX(k)) + Math.max(0, cloudAt.getZ(k) - 2);
-    mistAt.push(cloudAt.getX(k), cloudAt.getY(k), cloudAt.getZ(k));
-    mistOut.push(cloudOut.getX(k), cloudOut.getY(k), cloudOut.getZ(k));
-    mistSize.push((0.7 + random() * 0.9) * clamp(1.25 - wide * 0.07, 0.6, 1));
+    }));
+    puffs = [0, 1, 2].map((n) => picture(200, 200, density, (p) => heap(p, 100, 104, 74, ["#e4fcff", "#69d3ff", "#2f7df2"], randomFrom("puff" + n))));
+    seats = [0, 1, 2].map((n) => both(360, 200, "seat" + n, (p, day, random) => {
+      const colors: Palette = day ? ["#fff6ee", "#f0b4dc", "#8f60c0"] : ["#6f9bff", "#2a4cba", "#101c62"];
+      for (const [x, y, r] of [[70, 128, 44], [290, 126, 46], [124, 104, 50], [238, 106, 50], [180, 112, 60], [100, 150, 48], [256, 150, 50], [180, 152, 54]]) heap(p, x, y, r * (0.92 + random() * 0.16), colors, random);
+    }));
   }
-  mist.setAttribute("position", new THREE.Float32BufferAttribute(mistAt, 3));
-  mist.setAttribute("normal", new THREE.Float32BufferAttribute(mistOut, 3));
-  mist.setAttribute("aSize", new THREE.Float32BufferAttribute(mistSize, 1));
-  ride.add(new THREE.Points(mist, material(mistVertex, mistFragment, {}, { transparent: true, depthWrite: false })));
 
-  // Cables with a light at the end float behind it.
-  const cables = Array.from({ length: 10 }, (_, i) => {
-    const a = (i / 9) * Math.PI, out = 1.6 + (i % 3) * 0.9; // a fan from left to right
-    const x = Math.cos(a), y = Math.sin(a);
-    return new THREE.CatmullRomCurve3([V(x * 1.2, y * 0.9 - 0.2, 0.5 + (i % 4)), V(x * out * 1.5, y * out * 0.8 + 0.2, 4.5 + (i % 2) * 2), V(x * out * 2.1, y * out * 0.9 + 0.2, 9 + (i % 4) * 1.3)]);
+  // --- Things that hang, float and rest in the place ---
+  const lampColors = ["#ff3b22", "#ff5a24", "#ff2a48", "#ff8a2c"];
+  const strings = Array.from({ length: Math.round(end / 58) }, () => {
+    const group = Math.floor(random() * (end / 420));
+    return { x: group * 420 + random() * 190, long: 90 + random() * 200, phase: random() * 6, depth: 0.72, lamps: Array.from({ length: 13 }, () => lampColors[Math.floor(random() * 4)]) };
   });
-  const threads = cables.map((c, i) => {
-    const g = new THREE.TubeGeometry(c, 16, 0.035, 5);
-    const t = g.attributes.uv.array.filter((_, k) => k % 2 === 0);
-    g.setAttribute("aT", new THREE.Float32BufferAttribute(t, 1));
-    g.setAttribute("aPhase", new THREE.Float32BufferAttribute(new Float32Array(t.length).fill(i * 1.7), 1));
-    return g;
+  const cables = Array.from({ length: Math.ceil(end / 480) + 2 }, (_, i) => ({ x: i * 480 - 300 + random() * 120, wide: 560 + random() * 220, drop: 90 + random() * 110, phase: random() * 6 }));
+  const cubeColors = ["#a9ff3e", "#e2ff4a", "#5dff7c", "#2effcf"];
+  const cubes = Array.from({ length: Math.round(end / 13) }, () => {
+    const patch = Math.floor(random() * (end / 330)) * 330 + 60;
+    return { x: patch + (random() + random() - 1) * 120, y: 18 + random() * 70, size: 5 + random() * 8, turn: random() * 1.5, phase: random() * 6, color: cubeColors[Math.floor(random() * 4)] };
   });
-  ride.add(new THREE.Mesh(merge(threads), material(cableEndVertex, cableEndFragment, {}, glow)));
-  const tips = new THREE.BufferGeometry().setFromPoints(cables.map((c) => c.getPoint(1)));
-  tips.setAttribute("aT", new THREE.Float32BufferAttribute(cables.map(() => 1), 1));
-  tips.setAttribute("aPhase", new THREE.Float32BufferAttribute(cables.map((_, i) => i * 1.7), 1));
-  ride.add(new THREE.Points(tips, material(tipVertex, dotFragment, {}, glow)));
+  const dust = Array.from({ length: 70 }, () => ({ x: random(), y: random(), size: 3 + random() ** 3 * 16, depth: 0.5 + random() * 0.9, phase: random() * 6, color: ["#8ff4ff", "#b4ffd9", "#fff0ae"][Math.floor(random() * 3)] }));
+  const stars = Array.from({ length: 90 }, () => ({ x: random(), y: random() ** 1.6 * 0.6, size: 0.6 + random() * 1.3, phase: random() * 6 }));
 
-  // The rider: small, so that everything else looks big
-  const rider = new THREE.Group();
-  const cloth = solid(0x2b2f55), skinTone = solid(0xd9a27c), hair = solid(0x3a2030);
-  const add = (g: THREE.BufferGeometry, m: THREE.Material, x: number, y: number, z: number) => {
-    const mesh = new THREE.Mesh(g, m);
-    mesh.position.set(x, y, z);
-    rider.add(mesh);
-    return mesh;
+  // --- State ---
+  let state: WorldState = { blocks: {}, lit: [], half: [], missed: [], selected: null, target: null, end: "" };
+  const ride = { x: 110, y: -520, vx: 0, vy: 0, side: 1, tilt: 0 };
+  let goal: { x: number; y: number } | null = null, camera = -200, time = 0, dawn = 0, near = "", endedAt = 0, homeward = false, frame = 0, last = performance.now();
+  let dots: Dot[] = [], flying: Flying[] = [], falling: Falling[] = [];
+  const keys = new Set<string>();
+
+  const resize = () => {
+    const w = canvas.clientWidth, h = canvas.clientHeight;
+    if (!w || !h) return;
+    scale = clamp(Math.min(h / 720, w / 640), 0.5, 2);
+    const sharp = Math.min(devicePixelRatio, 2);
+    canvas.width = Math.round(w * sharp);
+    canvas.height = Math.round(h * sharp);
+    width = w / scale;
+    height = h / scale;
+    base = height * (w < h ? 0.45 : 0.665);
+    const wanted = Math.min(2, Math.ceil(scale * sharp * 4) / 4);
+    if (wanted !== density || !sea.length) { density = wanted; paintAll(); }
   };
-  add(new THREE.CapsuleGeometry(0.2, 0.42, 4, 10), cloth, 0, 0.45, 0).rotation.x = -0.35;
-  add(new THREE.SphereGeometry(0.2, 14, 12), skinTone, 0, 0.98, -0.2);
-  add(new THREE.SphereGeometry(0.235, 14, 12), hair, 0, 1.04, -0.14);
-  for (const side of [-1, 1]) {
-    add(new THREE.CapsuleGeometry(0.09, 0.5, 4, 8), cloth, side * 0.3, 0.12, -0.12).rotation.set(1.1, 0, side * 0.4);
-    add(new THREE.CapsuleGeometry(0.07, 0.42, 4, 8), cloth, side * 0.24, 0.55, -0.32).rotation.x = 1.15;
-  }
-  const scarf = new THREE.PlaneGeometry(0.26, 1.7, 1, 12).rotateX(Math.PI / 2).translate(0, 0, 0.85);
-  const scarfRest = scarf.attributes.position.clone();
-  add(scarf, new THREE.MeshBasicMaterial({ color: new THREE.Color(1.5, 0.32, 0.12), side: THREE.DoubleSide }), 0, 0.82, 0);
-  ride.add(rider);
-  scene.add(ride);
+  const watcher = new ResizeObserver(resize);
+  watcher.observe(canvas);
+  resize();
 
   // --- Controls ---
-  const keys = new Set<string>();
-  const moves: Record<string, string> = { KeyW: "go", ArrowUp: "go", KeyS: "back", ArrowDown: "back", KeyA: "left", ArrowLeft: "left", KeyD: "right", ArrowRight: "right" };
+  const moves: Record<string, string> = { KeyW: "up", ArrowUp: "up", KeyS: "down", ArrowDown: "down", KeyA: "left", ArrowLeft: "left", KeyD: "right", ArrowRight: "right" };
   const onKey = (e: KeyboardEvent) => {
     const move = moves[e.code];
     if (!move || e.ctrlKey || e.metaKey || e.altKey) return;
     if (e.type === "keydown") { keys.add(move); goal = null; e.preventDefault(); } else keys.delete(move);
   };
   const letGo = () => keys.clear();
-  let goal: { at: THREE.Vector3; look: THREE.Vector3 | null } | null = null;
-
-  const seen = V(0, 0, 0);
-  const screen = (p: THREE.Vector3) => {
-    seen.copy(p).project(camera);
-    return { x: (seen.x + 1) / 2 * canvas.clientWidth, y: (1 - seen.y) / 2 * canvas.clientHeight, ahead: seen.z < 1 };
+  const place = (x: number, y: number) => {
+    const box = canvas.getBoundingClientRect();
+    return { x: (x - box.left) / scale + camera, y: (y - box.top) / scale - base };
   };
   const pick = (x: number, y: number) => {
-    const box = canvas.getBoundingClientRect();
-    let best: string | null = null, distance = 95;
-    for (const p of devices) {
-      const s = screen(V(p.at.x, (p.at.y + p.top.y) / 2, p.at.z));
-      const d = Math.hypot(s.x - x + box.left, s.y - y + box.top);
-      if (s.ahead && d < distance && p.at.distanceTo(ride.position) < 60) { best = p.info.address; distance = d; }
-    }
-    return best;
+    const p = place(x, y);
+    return devices.find((d) => Math.abs(d.x - p.x) < 105 && p.y > d.y - 240 - d.lift && p.y < d.y + 70)?.info.address ?? null;
   };
   const onClick = (e: MouseEvent) => {
     const address = pick(e.clientX, e.clientY);
-    if (address) { onNear(address); return; }
-    // A click on the floor: fly there.
-    const box = canvas.getBoundingClientRect();
-    const ray = new THREE.Raycaster();
-    ray.setFromCamera(new THREE.Vector2(((e.clientX - box.left) / box.width) * 2 - 1, 1 - ((e.clientY - box.top) / box.height) * 2), camera);
-    const direction = ray.ray.direction;
-    const far = direction.y < -0.05 ? Math.min(-(camera.position.y - 1) / direction.y, 45) : 45;
-    goal = { at: camera.position.clone().addScaledVector(direction, far), look: null };
+    if (address) onNear(address); else goal = place(e.clientX, e.clientY);
   };
   addEventListener("keydown", onKey);
   addEventListener("keyup", onKey);
   addEventListener("blur", letGo);
   canvas.addEventListener("click", onClick);
 
-  // --- Effects ---
-  interface Effect { object: THREE.Points; age: number; life: number; step: (t: number, age: number) => void; done?: () => void }
-  let effects: Effect[] = [];
-  const burst = (at: THREE.Vector3, colors: THREE.Color[], count: number) => {
-    const age = { value: 0 };
-    const object = dots(count, burstVertex, 1.6, colors, [0.25, 0.9], { uAge: age });
-    object.position.copy(at);
-    effects.push({ object, age: 0, life: 3.2, step: (_, a) => { age.value = a; } });
+  const spray = (x: number, y: number, colors: string[], count: number, force: number) => {
+    for (let i = 0; i < count; i++) {
+      const a = Math.random() * 6.283, v = force * (0.25 + Math.random());
+      dots.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v - force * 0.3, age: 0, life: 0.9 + Math.random() * 1.5, size: 8 + Math.random() * 20, color: colors[i % colors.length] });
+    }
   };
 
-  let state: WorldState = { lit: [], half: [], missed: [], selected: null, target: null, end: "" };
-  let time = 0, speed = 0, yaw = 0, bank = 0, dawn = 0, near = "", endedAt = 0, homeward = false, shift = 0, frame = 0, last = performance.now();
-  const cameraAt = V(ride.position.x, 58, 40), lookAt = V(0, 20, 0);
-
-  const resize = () => {
-    const w = canvas.clientWidth, h = canvas.clientHeight;
-    if (!w || !h) return;
-    renderer.setSize(w, h, false);
-    composer.setSize(w, h);
-    camera.aspect = w / h;
-    camera.fov = w < h ? 74 : 58;
-    camera.updateProjectionMatrix();
-    shared.uScale.value = h * renderer.getPixelRatio() * 0.55;
-  };
-  // Slower computers get fewer pixels first, and lose the soft glow only after that.
-  const levels = [Math.min(devicePixelRatio, 1.25), 1, 0.7, 0.5];
-  let quality = 0, slow = 0, counted = 0;
-  const setQuality = () => {
-    renderer.setPixelRatio(levels[quality]);
-    composer.setPixelRatio(levels[quality]);
-    bloom.enabled = quality < 3;
-    resize();
-  };
-  const watcher = new ResizeObserver(resize);
-  watcher.observe(canvas);
-  setQuality();
-
-  const turnTo = (angle: number, dt: number) => {
-    const difference = Math.atan2(Math.sin(angle - yaw), Math.cos(angle - yaw));
-    const turn = clamp(difference * 2.2, -1.5, 1.5);
-    yaw += turn * dt;
-    return turn;
-  };
-
-  function flyOn(dt: number) {
-    let turn = 0, wanted = 0;
-    const p = ride.position;
+  function fly(dt: number) {
+    let wantX = 0, wantY = 0;
     if (state.end === "won" && !calm) {
-      // A last ride along the path, there and back, past everything that glows
-      if (p.z < end - 6) homeward = true;
-      if (p.z > 10) homeward = false;
-      const z = p.z + (homeward ? 12 : -12);
-      turn = turnTo(Math.atan2(p.x - pathX(z), p.z - z), dt); wanted = 10;
+      // A last ride past everything that glows, there and back
+      if (ride.x > end - 380) homeward = true;
+      if (ride.x < 240) homeward = false;
+      wantX = homeward ? -190 : 190;
+      wantY = (-270 + Math.sin(time * 0.7) * 35 - ride.y) * 1.2;
     } else if (goal) {
-      const dx = goal.at.x - p.x, dz = goal.at.z - p.z, distance = Math.hypot(dx, dz);
-      if (distance > 2.5) {
-        turn = turnTo(Math.atan2(-dx, -dz), dt);
-        wanted = clamp(distance * 0.9, 3, 26);
-      } else if (goal.look) {
-        turn = turnTo(Math.atan2(p.x - goal.look.x, p.z - goal.look.z) + 0.36, dt); // the device stays visible next to the ride
-      } else goal = null;
+      const dx = goal.x - ride.x, dy = goal.y - ride.y;
+      wantX = clamp(dx * 2.4, -1100, 1100);
+      wantY = clamp(dy * 2.4, -420, 420);
+      if (!state.selected && Math.hypot(dx, dy) < 12) goal = null;
     }
     if (keys.size && state.end !== "won") {
-      turn = (keys.has("left") ? 1.35 : 0) - (keys.has("right") ? 1.35 : 0);
-      yaw += turn * dt;
-      wanted = keys.has("go") ? 17 : keys.has("back") ? -6 : Math.abs(speed) > 4 ? 6 : 2;
+      wantX = ((keys.has("right") ? 1 : 0) - (keys.has("left") ? 1 : 0)) * 430;
+      wantY = ((keys.has("down") ? 1 : 0) - (keys.has("up") ? 1 : 0)) * 280;
+      const close = devices.reduce((a, b) => (Math.abs(a.x - ride.x - 200 * ride.side) < Math.abs(b.x - ride.x - 200 * ride.side) ? a : b));
+      if (!state.end && Math.abs(close.x - ride.x - 200 * ride.side) < 90 && close.info.address !== near) { near = close.info.address; onNear(near); }
     }
-    speed = mix(speed, wanted, 1 - Math.exp(-dt * 1.7));
-    p.x -= Math.sin(yaw) * speed * dt;
-    p.z -= Math.cos(yaw) * speed * dt;
-    p.x = clamp(p.x, pathX(p.z) - 17, pathX(p.z) + 17);
-    p.z = clamp(p.z, end - 12, 28);
-    const height = groundY(p.x, p.z) + (state.end === "won" ? 8 : 6.2) + Math.sin(time * 0.8) * 0.45;
-    const rise = height - p.y;
-    p.y += rise * (1 - Math.exp(-dt * 1.4));
-    bank = mix(bank, turn * 0.32, 1 - Math.exp(-dt * 2.5));
-    ride.rotation.set(clamp(rise * 0.09, -0.3, 0.35), yaw, bank);
-    shared.uSpeed.value = mix(shared.uSpeed.value, Math.abs(speed) * 0.02, dt);
-
-    // Flying past a device opens its card.
-    if (keys.size && !state.end) {
-      const close = devices.reduce((a, b) => (a.at.distanceTo(p) < b.at.distanceTo(p) ? a : b));
-      if (close.at.distanceTo(p) < 15 && close.info.address !== near) { near = close.info.address; onNear(near); }
-    }
+    ride.vx = follow(ride.vx, wantX, 3.2, dt);
+    ride.vy = follow(ride.vy, wantY, 3.2, dt);
+    ride.x = clamp(ride.x + ride.vx * dt, -40, end - 120);
+    ride.y = clamp(ride.y + ride.vy * dt, -base + (width < 700 ? 330 : 200), -70);
+    // It turns around when it flies the other way, and looks at the device when it waits.
+    const chosen = find(state.selected);
+    const face = Math.abs(ride.vx) > 45 ? Math.sign(ride.vx) : chosen && !state.end ? Math.sign(chosen.x - ride.x) : ride.side < 0 ? -1 : 1;
+    ride.side = follow(ride.side, face, 7, dt);
+    ride.tilt = follow(ride.tilt, clamp(ride.vy * 0.0011 * face + Math.sin(time * 0.9) * 0.025, -0.35, 0.35), 5, dt);
   }
+
+  // The part of the window that no card covers, in the units of the drawing
+  const free = () => (canvas.clientWidth > 700 ? width - (canvas.clientWidth > 1000 ? 364 : 324) / scale : width);
 
   function draw(now: number) {
     frame = requestAnimationFrame(draw);
-    const real = (now - last) / 1000;
+    const dt = clamp((now - last) / 1000, 0, 0.1);
     last = now;
-    const dt = Math.min(real, 0.1);
     time += dt;
-    if (time > 1.5 && quality < levels.length - 1 && !document.hidden) {
-      slow += real; counted++;
-      if (counted === 40) { if (slow / counted > 0.034) { quality++; setQuality(); } slow = counted = 0; }
-    }
-    flyOn(dt);
+    fly(dt);
+    const wantDawn = state.end === "won" ? 1 : 0;
+    dawn += (wantDawn - dawn) * (1 - Math.exp(-dt * 0.8));
 
-    const wantDawn = state.end === "won" ? 1 : state.end === "lost" ? 0.3 : 0;
-    dawn += (wantDawn - dawn) * (1 - Math.exp(-dt * 0.9));
-    shared.uTime.value = time;
-    shared.uDawn.value = dawn;
-    shared.uGlow.value = 1 + 0.06 * Math.sin(time * 1.7);
-    shared.uRide.value.copy(ride.position).add(V(-Math.sin(yaw) * 4, 0.5, -Math.cos(yaw) * 4));
-    shared.uCenter.value.copy(camera.position).lerp(ride.position, 0.8);
-
-    rider.position.set(0, back - 0.05 + waveAt(time, shared.uSpeed.value, -1.2), -1.2);
-    const scarfAt = scarf.attributes.position;
-    for (let i = 0; i < scarfAt.count; i++) {
-      const z = scarfRest.getZ(i);
-      scarfAt.setXYZ(i, scarfRest.getX(i) + Math.sin(time * 5 - z * 3) * z * 0.12, Math.sin(time * 6 - z * 4) * z * 0.13 + z * 0.1, z);
-    }
-    scarfAt.needsUpdate = true;
-
-    for (const device of devices) {
-      const a = device.info.address;
-      const arrived = time >= device.waitUntil;
-      const wantBloom = !arrived ? device.bloom : state.lit.includes(a) ? 1 : state.half.includes(a) ? 0.45 : 0;
-      // At the end the light runs through everything, from the ride outwards.
-      const wave = state.end ? clamp((time - endedAt) * 26 - device.at.distanceTo(ride.position), 0, 1) : 1;
-      device.bloom += (mix(device.bloom, wantBloom, wave) - device.bloom) * (1 - Math.exp(-dt * 2.4));
-      device.bad += ((state.missed.includes(a) ? 1 : 0) - device.bad) * (1 - Math.exp(-dt * 3));
-      device.hover += ((state.target === a ? 1 : state.selected === a && !state.end ? 0.55 : 0) - device.hover) * (1 - Math.exp(-dt * 9));
-      device.shake = Math.max(0, device.shake - dt * 1.6);
-      device.uniforms.uBloom.value = device.bloom;
-      device.uniforms.uBad.value = device.bad;
-      device.uniforms.uHover.value = device.hover;
-      const pop = 1 + 0.18 * Math.sin(Math.PI * clamp(device.bloom, 0, 1));
-      device.parts.forEach((q, i) => {
-        const lift = q.rise * device.bloom;
-        q.mesh.position.set(q.at.x + Math.sin(time * 34) * device.shake * 0.2, q.at.y + lift + Math.sin(time * 1.3 + i) * 0.1 * device.bloom, q.at.z);
-        q.mesh.rotation.y += q.spin * device.bloom * dt;
-        q.mesh.scale.setScalar(q.size * pop);
-      });
-    }
-    // The lights of the nearest repaired devices
-    const shining = devices.filter((q) => q.bloom > 0.02 || q.bad > 0.02).sort((a, b) => a.at.distanceTo(camera.position) - b.at.distanceTo(camera.position));
-    for (let i = 0; i < maxLights; i++) {
-      const q = shining[i];
-      shared.uLights.value[i].set(q?.top.x ?? 0, q?.top.y ?? 0, q?.top.z ?? 0, q ? Math.max(q.bloom * 1.15, q.bad * 0.7) : 0);
-      if (q) shared.uColors.value[i].copy(q.color).lerp(new THREE.Color(0xff1028), q.bad);
-    }
-
-    for (const e of effects) {
-      e.age += dt;
-      e.step(Math.min(1, e.age / e.life), e.age);
-      if (e.age >= e.life) { scene.remove(e.object); e.object.geometry.dispose(); (e.object.material as THREE.Material).dispose(); e.done?.(); }
-    }
-    effects = effects.filter((e) => e.age < e.life);
-
-    // The camera follows the ride, and a little to the side of a selected device.
-    const wide = canvas.clientWidth < canvas.clientHeight ? 1.55 : 1;
-    const won = state.end === "won";
-    const behind = (won ? 19 : 14.5 + Math.abs(speed) * 0.16) * wide;
-    const goalAt = V(ride.position.x + Math.sin(yaw) * behind, ride.position.y + (won ? 8 : 7.2 * wide), ride.position.z + Math.cos(yaw) * behind);
-    goalAt.y = Math.max(goalAt.y, groundY(goalAt.x, goalAt.z) + 3);
-    cameraAt.lerp(goalAt, 1 - Math.exp(-dt * (time < 2.5 ? 1.3 : 2.6)));
-    const ahead = V(ride.position.x - Math.sin(yaw) * 14, ride.position.y - 0.5, ride.position.z - Math.cos(yaw) * 14);
     const chosen = find(state.selected);
-    if (chosen && goal && !won) ahead.lerp(chosen.at.clone().lerp(chosen.top, 0.7), 0.62);
-    for (const device of devices) {
-      const dx = cameraAt.x - device.at.x, dz = cameraAt.z - device.at.z, d = Math.hypot(dx, dz) || 1;
-      if (d < 13 && !won) { cameraAt.x += (dx / d) * (13 - d) * dt * 4; cameraAt.z += (dz / d) * (13 - d) * dt * 4; }
+    const wantCamera = chosen && state.end !== "won" && !keys.size ? chosen.x - free() * 0.66 : ride.x - width * (0.5 - (width < 700 ? 0.27 : 0.14) * ride.side);
+    camera = follow(camera, clamp(wantCamera, -260, Math.max(-260, end - width + 420)), 2.6, dt);
+
+    for (const d of devices) {
+      const a = d.info.address, arrived = time >= d.waitUntil;
+      let want = !arrived ? d.bloom : state.lit.includes(a) ? 1 : state.half.includes(a) ? 0.45 : 0;
+      // At the end the light runs through everything, from the ride outwards.
+      if (state.end && (time - endedAt) * 700 < Math.abs(d.x - ride.x)) want = d.bloom;
+      d.bloom = follow(d.bloom, want, 3, dt);
+      d.bad = follow(d.bad, state.missed.includes(a) ? 1 : 0, 3, dt);
+      d.hover = follow(d.hover, state.target === a ? 1 : state.selected === a && !state.end ? 0.5 : 0, 9, dt);
+      // The device goes up to make room for a block.
+      d.lift = follow(d.lift, blocksOf(d).length * blockHeight + (state.target === a ? blockHeight + 8 : 0), 12, dt);
+      d.shake = Math.max(0, d.shake - dt * 1.5);
     }
-    cameraAt.x = clamp(cameraAt.x, pathX(cameraAt.z) - 17, pathX(cameraAt.z) + 17); // not into the towers
-    lookAt.lerp(ahead, 1 - Math.exp(-dt * 3.2));
-    // The card covers the right side and the fixes cover the bottom, so the picture moves away from them.
-    const w = canvas.clientWidth, h = canvas.clientHeight;
-    shift += ((chosen && w > 1000 ? 210 : w > 700 ? 170 : 0) - shift) * (1 - Math.exp(-dt * 3));
-    camera.setViewOffset(w, h, shift, h * 0.12, w, h);
-    camera.position.copy(cameraAt);
-    camera.lookAt(lookAt);
-    camera.rotation.z += bank * 0.12;
-    camera.updateMatrixWorld();
-    sky.position.copy(camera.position);
+
+    pen.setTransform(canvas.width / width, 0, 0, canvas.height / height, 0, 0);
+    drawSky();
+    drawTiles(towers[0], 0.1, base - 640 + 60, 1);
+    glow(width * 0.5, base - 40, 560, dawn > 0.5 ? "#ff9d86" : "#2f62ff", 0.32, "screen");
+    drawTiles(sea[0], seas[0].depth, base + seas[0].top - seas[0].size[1] * 0.65, 0);
+    drawTiles(towers[1], 0.3, base - 640 + 110, 1);
+    drawLamps(0.72);
+    drawTiles(sea[1], seas[1].depth, base + seas[1].top - seas[1].size[1] * 0.65, 0);
+
+    pen.save();
+    pen.translate(-camera, base);
+    for (const d of devices) if (d.info.open && seen(d.x)) drawBeam(d);
+    pen.restore();
+    drawTiles(sea[2], seas[2].depth, base + seas[2].top - seas[2].size[1] * 0.65, 0);
+    pen.save();
+    pen.translate(-camera, base);
+    drawCubes();
+    devices.forEach((d, i) => {
+      if (!seen(d.x)) return;
+      const seat = seats[i % 3];
+      pen.drawImage(seat.night, d.x - 180, d.y - 62, 360, 200);
+      if (dawn > 0.01) { pen.globalAlpha = dawn; pen.drawImage(seat.day, d.x - 180, d.y - 62, 360, 200); pen.globalAlpha = 1; }
+    });
+    // Light falls on the clouds around the ride and around every device that is awake.
+    light(ride.x + 20, ride.y + 60, 380, "#1f8fd8", 0.62 * (1 - dawn * 0.7));
+    for (const d of devices) if (seen(d.x)) {
+      if (d.bloom > 0.02) light(d.x, d.y - 40, 330, d.color, d.bloom * 0.55 * (1 - dawn * 0.5));
+      if (d.bad > 0.02) light(d.x, d.y - 40, 300, "#ff1f3c", d.bad * 0.6);
+    }
+    drawRide();
+    for (const d of devices) if (seen(d.x)) {
+      if (d.bloom > 0.02) glow(d.x, d.y - 80, 210, d.color, d.bloom * 0.55, "lighter");
+      if (d.hover > 0.02) glow(d.x, d.y - 80, 200, "#58d8ff", d.hover * 0.6, "lighter");
+      pen.save();
+      pen.translate(d.x + Math.sin(time * 45) * d.shake * 9, d.y);
+      const hop = d.bloom > 0.6 ? Math.abs(Math.sin(time * 2.6 + d.x)) * (state.end === "won" ? 13 : 4) : 0;
+      drawBase(d);
+      pen.translate(0, -hop - d.lift);
+      drawDevice(pen, d.info.group, { awake: d.bloom, bad: d.bad, hover: d.hover, time: time + d.x });
+      pen.restore();
+    }
+    drawBlocks(dt);
+    drawDots(dt);
+    pen.restore();
+
+    drawCables();
+    drawTiles(sea[3], seas[3].depth, base + seas[3].top - seas[3].size[1] * 0.65 + (height - base > 330 ? 40 : 0), 0);
+    if (height - base > 480) { pen.fillStyle = blend("#060a30", "#523a94", dawn); pen.fillRect(0, base + seas[3].top + 455, width, height); }
+    drawDust();
 
     labels.forEach((label, i) => {
-      const s = screen(devices[i].top);
-      const distance = devices[i].at.distanceTo(ride.position);
-      const show = s.ahead && distance < 52 && s.y > 40 && s.y < canvas.clientHeight - 150 && s.x > -80 && s.x < canvas.clientWidth + 80;
+      const d = devices[i];
+      const x = (d.x - camera) * scale, y = (base + d.y - 192 - d.lift - d.bloom * 12) * scale;
+      const hidden = Math.abs(d.x - ride.x) < 190 && d.info.address !== state.selected && ride.y > d.y - 330; // the ride is in front of it
+      const show = x > -60 && x < canvas.clientWidth + 60 && !hidden;
       label.style.visibility = show ? "visible" : "hidden";
-      if (show) {
-        label.style.transform = `translate(-50%, -100%) translate(${s.x.toFixed(1)}px, ${Math.max(s.y - 8, s.x < 380 ? 172 : 128).toFixed(1)}px)`;
-        label.style.opacity = String(clamp(1.6 - distance / 45, 0.55, 1));
-        label.style.zIndex = String(100 - Math.round(distance));
-      }
+      if (show) label.style.transform = `translate(-50%, -100%) translate(${x.toFixed(1)}px, ${y.toFixed(1)}px)`;
     });
-    composer.render(dt);
   }
+
+  const blocksOf = (d: Device) => { const all = state.blocks[d.info.address] ?? []; return time < d.waitUntil ? all.slice(0, -1) : all; };
+  const seen = (x: number) => x > camera - 260 && x < camera + width + 260;
+  const glow = (x: number, y: number, r: number, color: string, alpha: number, how: GlobalCompositeOperation) => {
+    pen.globalCompositeOperation = how;
+    pen.globalAlpha = clamp(alpha, 0, 1);
+    pen.drawImage(glowOf(color), x - r, y - r, r * 2, r * 2);
+    pen.globalAlpha = 1;
+    pen.globalCompositeOperation = "source-over";
+  };
+  // Makes light parts much lighter and leaves the dark folds dark
+  const light = (x: number, y: number, r: number, color: string, alpha: number) => glow(x, y, r, color, alpha, "color-dodge");
+
+  function drawSky() {
+    const g = pen.createLinearGradient(0, 0, 0, base + 60);
+    g.addColorStop(0, blend("#070a2c", "#3a3f9c", dawn));
+    g.addColorStop(0.5, blend("#12206a", "#b86bb4", dawn));
+    g.addColorStop(1, blend("#2a56b8", "#ffb48a", dawn));
+    pen.fillStyle = g;
+    pen.fillRect(0, 0, width, height);
+    pen.fillStyle = "#dff2ff";
+    for (const s of stars) {
+      pen.globalAlpha = (0.35 + 0.35 * Math.sin(time * 1.4 + s.phase)) * (1 - dawn * 0.8);
+      circle(pen, s.x * width, s.y * base, s.size);
+    }
+    pen.globalAlpha = 1;
+    if (dawn > 0.01) {
+      const x = width * 0.4, y = base - 40 - soft(dawn) * 190;
+      pen.save();
+      pen.translate(x, y);
+      pen.globalAlpha = dawn * 0.16;
+      pen.fillStyle = "#fff0c0";
+      for (let i = 0; i < 12; i++) {
+        pen.rotate(Math.PI / 6 + Math.sin(time * 0.1) * 0.003);
+        pen.beginPath(); pen.moveTo(0, 0); pen.lineTo(900, -70); pen.lineTo(900, 70); pen.fill();
+      }
+      pen.restore();
+      glow(x, y, 420, "#ffc27a", dawn * 0.9, "screen");
+      pen.globalAlpha = dawn;
+      pen.fillStyle = "#fff3d4";
+      circle(pen, x, y, 62);
+      pen.globalAlpha = 1;
+    }
+  }
+
+  function drawTiles(tile: { night: HTMLCanvasElement; day: HTMLCanvasElement }, depth: number, y: number, still: number) {
+    const h = tile.night.height / density;
+    const drift = still ? 0 : Math.sin(time * 0.25 + depth * 9) * 7;
+    const from = -((((camera * depth) % tileWidth) + tileWidth) % tileWidth) + (still ? 0 : drift);
+    for (let x = from - (from > 0 ? tileWidth : 0); x < width; x += tileWidth) {
+      if (dawn < 0.99) pen.drawImage(tile.night, x, y + drift * 0.5, tileWidth + 0.5, h);
+      if (dawn > 0.01) { pen.globalAlpha = dawn; pen.drawImage(tile.day, x, y + drift * 0.5, tileWidth + 0.5, h); pen.globalAlpha = 1; }
+    }
+  }
+
+  // Strings of warning lamps
+  function drawLamps(depth: number) {
+    pen.save();
+    pen.translate(-camera * depth, 0);
+    pen.lineWidth = 1.5;
+    for (const s of strings) {
+      const x = s.x * depth;
+      if (x < camera * depth - 40 || x > camera * depth + width + 40) continue;
+      const lit = clamp(1 - Math.abs(s.x - ride.x) / 520, 0, 1);
+      const at = (k: number) => x + Math.sin(time * 0.8 + s.phase + k * 1.3) * k * 7;
+      pen.strokeStyle = blend("#28407f", "#7a4a86", dawn);
+      pen.beginPath(); pen.moveTo(x, -10); pen.quadraticCurveTo(at(0.5), s.long * 0.5, at(1), s.long); pen.stroke();
+      s.lamps.forEach((color, i) => {
+        const k = (i + 1) / s.lamps.length, y = s.long * k;
+        pen.globalAlpha = 0.5 + 0.35 * lit + dawn * 0.3;
+        pen.fillStyle = color;
+        pen.beginPath(); pen.roundRect(at(k) - 3.5, y - 6, 7, 11, 3.5); pen.fill();
+        if (i % 3 === 0) glow(at(k), y, 17 + lit * 10, color, 0.22 + lit * 0.35, "lighter");
+      });
+      pen.globalAlpha = 1;
+    }
+    pen.restore();
+  }
+
+  // Thick cables in front, with data that runs through them
+  function drawCables() {
+    pen.save();
+    pen.translate(-camera * 1.2, 0);
+    pen.lineCap = "round";
+    for (const c of cables) {
+      const x = c.x * 1.2;
+      if (x + c.wide < camera * 1.2 || x > camera * 1.2 + width) continue;
+      const drop = c.drop * Math.min(1, height / 720) + Math.sin(time * 0.5 + c.phase) * 5;
+      for (const [shift, thick] of [[0, 15], [17, 9]]) {
+        const line = () => { pen.beginPath(); pen.moveTo(x, -30 + shift); pen.quadraticCurveTo(x + c.wide / 2, drop + shift * 1.6, x + c.wide, -30 + shift); pen.stroke(); };
+        pen.strokeStyle = blend("#0a1038", "#4a2f78", dawn); pen.lineWidth = thick; line();
+        pen.strokeStyle = blend("#2b4a9c", "#c07fb8", dawn); pen.lineWidth = 2; line();
+        pen.setLineDash([26, 380]);
+        pen.lineDashOffset = -time * 130 - c.phase * 90 - shift * 9;
+        pen.strokeStyle = "#7ff2ff"; pen.lineWidth = 3.5; line();
+        pen.setLineDash([]);
+      }
+    }
+    pen.restore();
+  }
+
+  // Packets of data rest on the clouds and shine when light comes near.
+  function drawCubes() {
+    for (const c of cubes) {
+      if (!seen(c.x)) continue;
+      const lit = clamp(1 - Math.hypot(c.x - ride.x, c.y - ride.y) / 460, 0, 1) + dawn * 0.5 + devices.reduce((sum, d) => sum + (d.bloom > 0.1 ? d.bloom * clamp(1 - Math.abs(d.x - c.x) / 260, 0, 1) : 0), 0);
+      const y = c.y - 3 * Math.sin(time * 1.2 + c.phase) - clamp(lit, 0, 1) * 6;
+      if (lit > 0.25) glow(c.x, y, c.size * 2.6, c.color, clamp(lit, 0, 1) * 0.55, "lighter");
+      pen.save();
+      pen.translate(c.x, y);
+      pen.rotate(c.turn + Math.sin(time * 0.6 + c.phase) * 0.2);
+      pen.globalAlpha = clamp(0.3 + lit * 0.8, 0, 1);
+      pen.fillStyle = c.color;
+      pen.beginPath(); pen.roundRect(-c.size / 2, -c.size / 2, c.size, c.size, 2); pen.fill();
+      pen.restore();
+    }
+  }
+
+  // The internet can reach this device: a beam of light comes down on it.
+  function drawBeam(d: Device) {
+    const top = -base - 20, g = pen.createLinearGradient(0, top, 0, d.y + 20);
+    const color = d.bloom > 0.5 ? "160,255,210" : "150,205,255";
+    g.addColorStop(0, `rgba(${color},0.34)`); g.addColorStop(1, `rgba(${color},0.06)`);
+    pen.globalCompositeOperation = "screen";
+    pen.fillStyle = g;
+    for (const wide of [1, 0.55]) {
+      const sway = Math.sin(time * 0.5 + d.x) * 10;
+      pen.beginPath(); pen.moveTo(d.x - 34 * wide + sway, top); pen.lineTo(d.x + 34 * wide + sway, top); pen.lineTo(d.x + 118 * wide, d.y + 20); pen.lineTo(d.x - 118 * wide, d.y + 20); pen.fill();
+    }
+    pen.globalCompositeOperation = "source-over";
+  }
+
+  function drawRide() {
+    const speed = clamp(Math.abs(ride.vx) / 400, 0, 1);
+    const wave = (x: number) => Math.sin(time * (1.7 + speed) + x * 0.018) * (2.5 + Math.max(0, -90 - x) * 0.09);
+    glow(ride.x, ride.y, 330, "#2aa8ff", 0.55 * (1 - dawn * 0.4), "lighter");
+    pen.save();
+    pen.translate(ride.x, ride.y + Math.sin(time * 1.1) * 7);
+    pen.rotate(ride.tilt);
+    pen.scale(ride.side, 1);
+
+    // Cables with a light at the end float behind it.
+    pen.lineCap = "round";
+    for (let i = 0; i < 8; i++) {
+      const x = 40 - i * 24, y = 56 - Math.abs(i - 3) * 3 + wave(x), long = 90 + (i % 3) * 38 + speed * 40;
+      const sway = Math.sin(time * 1.3 + i * 1.1) * 16, endX = x - long * (0.62 + speed * 0.3), endY = y + long * (0.72 - speed * 0.4) + sway;
+      pen.strokeStyle = "#43c8ff"; pen.lineWidth = 2.4; pen.globalAlpha = 0.75;
+      pen.beginPath(); pen.moveTo(x, y); pen.bezierCurveTo(x - 6, y + long * 0.45, x - long * 0.35, y + long * 0.35 + sway, endX, endY); pen.stroke();
+      pen.globalAlpha = 1;
+      glow(endX, endY, 17, "#8ff6ff", 0.95, "lighter");
+      pen.fillStyle = "#f2ffff";
+      circle(pen, endX, endY, 2.8);
+    }
+
+    const ball = (x: number, y: number, r: number, i: number) => {
+      const size = r * 2.72 * (1 + 0.025 * Math.sin(time * 1.5 + i * 1.9)); // it breathes
+      pen.drawImage(puffs[i % 3], x - size / 2, y + wave(x) - size * 0.52, size, size);
+    };
+    body.forEach(([x, y, r], i) => ball(x, y, r, i));
+    // Quiet lightning inside
+    const beat = (time * 0.7) % 1, spot = body[Math.floor((time * 0.7) % body.length)];
+    glow(spot[0], spot[1], 90, "#ffffff", Math.exp(-beat * 6) * 0.7, "lighter");
+    drawFace(58, 6 + wave(58));
+    drawRider(-14, -103 + wave(-14), speed);
+    pen.restore();
+  }
+
+  function drawFace(x: number, y: number) {
+    const shut = (time * 0.27) % 1 > 0.965;
+    pen.fillStyle = pen.strokeStyle = "#0c2a78";
+    pen.lineWidth = 3;
+    for (const side of [-15, 17]) {
+      if (shut) { pen.beginPath(); pen.moveTo(x + side - 5, y); pen.lineTo(x + side + 5, y); pen.stroke(); continue; }
+      pen.fillStyle = "#0c2a78";
+      pen.beginPath(); pen.ellipse(x + side, y, 5.4, 7, 0, 0, 7); pen.fill();
+      pen.fillStyle = "#ffffff";
+      circle(pen, x + side + 1.8, y - 2.6, 2);
+    }
+    pen.beginPath(); pen.arc(x + 1, y + 7, 6.5, 0.35, 2.8); pen.stroke();
+    pen.globalAlpha = 0.45;
+    pen.fillStyle = "#ff8fc0";
+    for (const side of [-27, 29]) { pen.beginPath(); pen.ellipse(x + side, y + 9, 7, 4.5, 0, 0, 7); pen.fill(); }
+    pen.globalAlpha = 1;
+  }
+
+  // The rider is small, so that everything else looks big.
+  function drawRider(x: number, y: number, speed: number) {
+    const happy = state.end === "won";
+    pen.save();
+    pen.translate(x, y);
+    pen.rotate(speed * 0.16);
+    pen.lineCap = pen.lineJoin = "round";
+    // A long scarf in the wind
+    pen.beginPath();
+    pen.moveTo(-3, -25);
+    for (let i = 1; i <= 9; i++) pen.lineTo(-3 - i * 7, -25 + i * 1.1 + Math.sin(time * 6 - i * 0.75) * i * 0.95);
+    pen.strokeStyle = "#ff6a2c"; pen.lineWidth = 7.5; pen.stroke();
+    const limb = (points: [number, number][], color: string, thick: number) => {
+      pen.strokeStyle = color; pen.lineWidth = thick;
+      pen.beginPath(); points.forEach(([a, b], i) => (i ? pen.lineTo(a, b) : pen.moveTo(a, b))); pen.stroke();
+    };
+    limb([[-1, -2], [13, -3], [17, 10]], "#1b2450", 7.5);
+    limb([[17, 10], [21, 11]], "#f4f7ff", 6);
+    limb([[-1, -20], [0, -4]], "#2e6be0", 14);
+    if (happy) { limb([[0, -20], [11, -32], [13, -44]], "#2e6be0", 5.5); limb([[-3, -20], [-13, -32], [-14, -44]], "#2e6be0", 5.5); }
+    else limb([[0, -19], [9, -10], [18, -12]], "#3f7df0", 5.5);
+    limb([[-4, -25], [5, -25]], "#ff7b38", 7.5);
+    pen.fillStyle = "#f0b48c";
+    circle(pen, 2, -37, 10);
+    pen.fillStyle = "#3b2030";
+    pen.beginPath(); pen.arc(0.5, -39, 11, 2.2, 6.1); pen.quadraticCurveTo(3, -40, -4, -31); pen.fill();
+    circle(pen, -9, -45, 5);
+    pen.fillStyle = "#1a1530";
+    circle(pen, 7, -37, 1.4);
+    pen.restore();
+  }
+
+  function drawBlock(block: Block, glowing: number) {
+    const w = blockWidth, h = blockHeight;
+    pen.fillStyle = block.color;
+    for (const x of [-54, -18, 18, 54]) { pen.beginPath(); pen.roundRect(x - 11, -h - 6, 22, 9, 3); pen.fill(); }
+    pen.fillStyle = "#ffffff55";
+    for (const x of [-54, -18, 18, 54]) pen.fillRect(x - 9, -h - 5, 18, 2);
+    pen.fillStyle = block.color;
+    pen.beginPath(); pen.roundRect(-w / 2, -h, w, h, 5); pen.fill();
+    pen.fillStyle = "#ffffff40"; pen.fillRect(-w / 2 + 4, -h + 1.5, w - 8, 2.5);
+    pen.fillStyle = "#00000026"; pen.fillRect(-w / 2 + 4, -5, w - 8, 3.5);
+    pen.fillStyle = "#10183c";
+    pen.font = '700 13px "Inter Variable", sans-serif';
+    pen.textBaseline = "middle"; pen.textAlign = "center";
+    pen.fillText(block.name, 0, -h / 2, w - 14);
+    pen.textBaseline = "alphabetic"; pen.textAlign = "start";
+    if (glowing) glow(0, -h / 2, 110, block.color, glowing, "lighter");
+  }
+
+  // Every device stands on blocks. New ones go in between.
+  function drawBase(d: Device) {
+    const color = d.bad > 0.4 ? "#7a2740" : blend("#3d58b4", "#5b7fe8", d.bloom), dark = d.bad > 0.4 ? "#4a1530" : blend("#22357e", "#3352b8", d.bloom);
+    for (const [x, w] of [[-86, 56], [-28, 56], [30, 56]]) {
+      pen.fillStyle = color;
+      pen.beginPath(); pen.roundRect(x + 8, -5, 14, 8, 3); pen.roundRect(x + 34, -5, 14, 8, 3); pen.fill();
+      pen.beginPath(); pen.roundRect(x, 0, w, 30, 5); pen.fill();
+      pen.fillStyle = dark; pen.fillRect(x + 4, 24, w - 8, 4);
+      pen.fillStyle = "#ffffff30"; pen.fillRect(x + 4, 1.5, w - 8, 2);
+    }
+    blocksOf(d).forEach((block, i) => { pen.save(); pen.translate(0, -i * blockHeight); drawBlock(block, 0); pen.restore(); });
+    if (state.target === d.info.address) {
+      const y = -blocksOf(d).length * blockHeight;
+      pen.setLineDash([7, 5]); pen.lineDashOffset = -time * 18;
+      pen.strokeStyle = "#9ff8ff"; pen.lineWidth = 2.5;
+      pen.beginPath(); pen.roundRect(-blockWidth / 2, y - blockHeight - 2, blockWidth, blockHeight, 5); pen.stroke();
+      pen.setLineDash([]);
+    }
+  }
+
+  function drawBlocks(dt: number) {
+    flying = flying.filter((f) => {
+      f.age += dt;
+      const k = Math.min(1, f.age / flight), d = f.to, row = blocksOf(d).length;
+      const x = mix(f.from.x, d.x, soft(k)), y = mix(f.from.y, d.y - row * blockHeight, soft(k)) - Math.sin(k * Math.PI) * 60;
+      pen.save(); pen.translate(x, y); pen.rotate(Math.sin(k * Math.PI) * 0.18); drawBlock(f.block, 0.5); pen.restore();
+      if (k < 1) return true;
+      if (f.right) spray(d.x, d.y - 60, [d.color, "#fff6c8", f.block.color], 90, 230);
+      else {
+        d.shake = 1;
+        const side = d.x > ride.x ? 1 : -1;
+        falling.push({ x: d.x, y, vx: 170 * side, vy: -330, turn: 0, age: 0, block: f.block });
+        spray(d.x, d.y - 20, ["#6a7aa6", "#ff4a62"], 22, 120);
+      }
+      return false;
+    });
+    falling = falling.filter((f) => (f.age += dt) < 2);
+    for (const f of falling) {
+      f.vy += 1050 * dt; f.x += f.vx * dt; f.y += f.vy * dt; f.turn += dt * 3.4 * Math.sign(f.vx);
+      pen.save(); pen.translate(f.x, f.y); pen.rotate(f.turn); pen.globalAlpha = clamp(2 - f.age, 0, 1); drawBlock(f.block, 0); pen.restore();
+    }
+  }
+
+  function drawDots(dt: number) {
+    dots = dots.filter((d) => (d.age += dt) < d.life);
+    for (const d of dots) {
+      d.x += d.vx * dt; d.y += d.vy * dt;
+      d.vx *= 1 - dt * 1.4; d.vy = d.vy * (1 - dt * 1.4) + 34 * dt;
+      glow(d.x, d.y, d.size * (1 - (d.age / d.life) * 0.5), d.color, 1 - d.age / d.life, "lighter");
+    }
+  }
+
+  function drawDust() {
+    for (const d of dust) {
+      const x = (((d.x * width * 1.2 - camera * d.depth + Math.sin(time * 0.4 + d.phase) * 24) % (width * 1.2)) + width * 1.2) % (width * 1.2) - width * 0.1;
+      glow(x, (d.y * 0.9 + 0.05) * height + Math.cos(time * 0.33 + d.phase) * 22, d.size, d.color, 0.35 + 0.35 * Math.sin(time * 1.2 + d.phase * 3), "lighter");
+    }
+  }
+
   frame = requestAnimationFrame(draw);
 
   return {
     update(next) {
-      if (next.selected && next.selected !== state.selected && !next.end) {
+      if (next.selected && next.selected !== state.selected && next.end !== "won") {
         near = next.selected;
-        const device = find(next.selected)!;
-        if (!keys.size) {
-          // Stop in front of the device, on the side of the path.
-          const side = device.at.x < pathX(device.at.z) ? 1 : -1;
-          const z = device.at.z + 15;
-          goal = { at: V(clamp(device.at.x + side * 11, pathX(z) - 14, pathX(z) + 14), 0, z), look: device.at };
-        }
+        const d = find(next.selected)!;
+        // Stop next to the device, on its left side.
+        if (!keys.size) goal = { x: d.x - Math.min(290, free() * 0.42), y: d.y - 250 };
       }
-      if (next.end && !state.end) { endedAt = time; goal = null; }
-      if (next.end && next.selected && next.selected !== state.selected && next.end !== "won") {
-        const device = find(next.selected)!;
-        goal = { at: device.at.clone().add(V(device.at.x < pathX(device.at.z) ? 11 : -11, 0, 15)), look: device.at };
-      }
+      if (next.end && !state.end) { endedAt = time; if (next.end === "won") goal = null; }
       state = next;
     },
-    throwFix(address, right) {
-      const device = find(address);
-      if (!device) return;
-      device.waitUntil = time + flight;
-      const from = shared.uRide.value.clone(), to = device.top.clone().add(V(0, -1, 0));
-      const colors = right ? [device.color, new THREE.Color(0xffffff)] : palette(0x9fb4d8, 0x5a6a92);
-      const object = dots(26, burstVertex, 0.5, colors, [0.5, 1.7], { uAge: { value: 0.12 } });
-      effects.push({
-        object, age: 0, life: flight,
-        step: (t) => object.position.lerpVectors(from, to, t * t * (3 - 2 * t)).add(V(0, Math.sin(t * Math.PI) * 4, 0)),
-        done: () => {
-          if (right) burst(to, [device.color, new THREE.Color(0xfff6c8), new THREE.Color(device.uniforms.uTint2.value)], 190);
-          else { device.shake = 1; burst(to, palette(0x5a6a92, 0xff3355), 40); }
-        },
-      });
+    dropBlock(address, block, right, from) {
+      const d = find(address);
+      if (!d) return;
+      d.waitUntil = time + flight;
+      flying.push({ from: place(from.x, from.y), to: d, age: 0, right, block });
     },
     pick,
     dispose() {
@@ -992,19 +705,6 @@ export function createWorld(canvas: HTMLCanvasElement, labels: HTMLElement[], in
       removeEventListener("keyup", onKey);
       removeEventListener("blur", letGo);
       canvas.removeEventListener("click", onClick);
-      scene.traverse((o) => {
-        const mesh = o as THREE.Mesh;
-        mesh.geometry?.dispose();
-        (mesh.material as THREE.Material | undefined)?.dispose?.();
-      });
-      composer.dispose();
-      renderer.dispose();
     },
   };
 }
-
-// The same wave as in the shader, for the rider on the back.
-const waveAt = (time: number, speed: number, z: number) => {
-  const tail = THREE.MathUtils.smoothstep(z, -3, 10);
-  return Math.sin(time * (1.5 + speed) - z * 0.42) * (0.1 + tail * tail * 1.2);
-};

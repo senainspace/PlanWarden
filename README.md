@@ -10,7 +10,7 @@ Terraform describes cloud resources in code and makes a plan before it changes a
 - **Rules in SQL:** each problem shows the query that found it and how to fix it.
 - **Example plans:** 37 small AWS projects to try, with search and filters.
 - **Rule editor:** write your own query and run it on the plan in the browser.
-- **Game:** ride a small cloud through the inside of the cloud, and repair the plan in 3D.
+- **Game:** put the missing blocks under sleeping devices to repair the plan.
 - **Terminal command:** the same check can stop a CI job.
 
 ## Run it
@@ -49,7 +49,7 @@ The web app keeps its results in a second SQLite file with four tables, `checks`
 | Backend and terminal command | Go, standard library `net/http` |
 | Rules and storage | SQL, SQLite |
 | Frontend | React, TypeScript, Vite |
-| 3D game | three.js, GLSL shaders |
+| Game | Canvas 2D |
 
 ## Rules
 
@@ -84,13 +84,13 @@ Each folder in `samples/` has a Terraform file and the plan that Terraform 1.17 
 
 ## Game
 
-![A person rides a glowing blue cloud between server towers and cables, next to a storage bucket that is still dark](docs/game.webp)
+![A child rides a smiling cloud above a city of servers, next to a sleeping storage bucket. The fixes are colored building blocks](docs/game.webp)
 
-On the "Play" page you ride a small living cloud through the inside of the big one. Unsafe plans have put the lights out. Every resource of the plan is a device in there: databases are stacks of disks, storage is a bucket, permissions are keys. Fly to a device, read what its settings mean, and throw the right fix at it. A repaired device wakes up and lights the place, and at the end the sun rises.
+On the "Play" page every resource of a plan is a device that lives on the clouds: databases are stacks of disks, storage is a bucket, permissions are keys. They fell asleep because something in them is unsafe. Read what the settings mean, and drop the right building block under the right device. It wakes up when it is repaired. A wrong block falls off. When the plan is safe, the sun rises.
 
-![The same place at sunrise, with repaired servers that glow](docs/sunrise.webp)
+![The same place in the morning, with devices that are awake](docs/sunrise.webp)
 
-There are 12 levels made from the example plans, and some have nothing to repair. The answers come from the same SQL rules, and they stay on the server until a fix is thrown (`game.go`). The scene is drawn with three.js, and all shapes, light and sounds are made in code (`world.ts`, `cloud.ts`, `sound.ts`). "Map view" plays the same level without 3D.
+There are 12 levels made from the example plans, and some have nothing to repair. The answers come from the same SQL rules, and they stay on the server until a block is placed (`game.go`). All pictures and sounds are made in code (`world.ts`, `devices.ts`, `sound.ts`). "Map view" plays the same level on the map.
 
 ## API
 
@@ -104,8 +104,8 @@ There are 12 levels made from the example plans, and some have nothing to repair
 | `GET /api/samples` | Lists the example plans with their results |
 | `GET /api/rules` | Lists the rules with their SQL |
 | `GET /api/levels` | Lists the levels of the game with the best scores |
-| `GET /api/levels/{id}` | Returns the resources and the fixes of a level |
-| `POST /api/levels/{id}/move` | Checks if a fix belongs on a resource |
+| `GET /api/levels/{id}` | Returns the resources and the blocks of a level |
+| `POST /api/levels/{id}/move` | Checks if a block belongs to a resource |
 | `POST /api/levels/{id}/hint` | Returns a move that is still missing |
 | `POST /api/levels/{id}/finish` | Counts the points and saves the best score |
 

@@ -1,11 +1,9 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import * as api from "./api";
 import { clues } from "./clues";
-import type { Scene } from "./Dive";
+import Dive, { type Scene } from "./Dive";
 import { PlanMap, ruleIcons, shortName, typeName } from "./PlanMap";
 import { playEnd, playRight, playWrong, setSound, soundIsOn, startPad, stopPad } from "./sound";
-
-const Dive = lazy(() => import("./Dive")); // the 3D code is only loaded for a level
 
 const maxMistakes = 3; // the same number as in game.go
 
@@ -38,7 +36,7 @@ export function Game() {
       <section className="hero">
         <div>
           <h1>Bring the light back</h1>
-          <p className="lead">Ride a small cloud into the inside of a big one. Something in there is unsafe, and the lights are out. Throw the right fix, and watch it wake up.</p>
+          <p className="lead">The devices of these systems fell asleep, because something in them is unsafe. Find the block that is missing, put it under the right device, and watch it wake up.</p>
           <p className="stats"><span><b>{stars}</b> of {levels.length * 3} stars</span><span><b>{points}</b> points</span></p>
         </div>
       </section>
@@ -77,7 +75,8 @@ interface Drag {
   over: string | null; // the resource under the fix
 }
 
-// The server calls the fix of one rule a piece. In the scene it is a ball of light.
+// The server calls the fix of one rule a piece. The player sees it as a building block.
+const blockColors = ["#ffd24a", "#7de0ff", "#ff9d7a", "#9df08a", "#d9a5ff", "#ff9ac8", "#8fb4ff", "#ffe9a8", "#7ff0d0"];
 function Round({ number, level, onList, onAgain, onNext }: RoundProps) {
   const [items, setItems] = useState<api.LevelItem[]>([]);
   const [pieces, setPieces] = useState<api.Piece[]>([]);
@@ -87,11 +86,11 @@ function Round({ number, level, onList, onAgain, onNext }: RoundProps) {
   const [answers, setAnswers] = useState<api.Answer[]>([]); // one for every move
   const [hint, setHint] = useState<api.Move | null>(null);
   const [score, setScore] = useState<api.Score | null>(null);
-  const [flat, setFlat] = useState(false); // the map instead of the 3D scene
+  const [flat, setFlat] = useState(false); // the map instead of the scene
   const [sound, changeSound] = useState(soundIsOn);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const dragged = useRef(false); // a drag also ends with a click, which must not throw the fix again
+  const dragged = useRef(false); // a drag also ends with a click, which must not place the block again
   const scene = useRef<Scene>(null);
 
   async function run(action: () => Promise<void>) {
@@ -122,14 +121,20 @@ function Round({ number, level, onList, onAgain, onNext }: RoundProps) {
     if (result.missed.length === 0) playEnd();
   };
 
-  const place = (rule: string, address: string | null) => {
+  const blockOf = (rule: string) => {
+    const at = pieces.findIndex((p) => p.rule === rule);
+    return { name: pieces[at].name, color: blockColors[at % blockColors.length] };
+  };
+
+  const place = (rule: string, address: string | null, from?: { x: number; y: number }) => {
     if (!address || busy || score) return;
     setSelected(address);
     if (answers.some((a, i) => a.correct && round.moves[i].rule === rule && round.moves[i].address === address)) return;
     run(async () => {
       const answer = await api.sendMove(level.id, { address, rule });
       const done = { ...round, moves: [...round.moves, { address, rule }] };
-      scene.current?.throwFix(address, answer.correct);
+      const button = document.querySelector(`.spark[data-rule="${rule}"]`)?.getBoundingClientRect();
+      scene.current?.dropBlock(address, blockOf(rule), answer.correct, from ?? { x: (button?.left ?? 0) + 60, y: button?.top ?? 0 });
       (answer.correct ? playRight : playWrong)();
       setRound(done);
       setAnswers([...answers, answer]);
@@ -170,7 +175,7 @@ function Round({ number, level, onList, onAgain, onNext }: RoundProps) {
     setDrag({ ...drag, x: e.clientX, y: e.clientY, over: addressAt(e.clientX, e.clientY) });
   };
   const endDrag = (e: React.PointerEvent) => {
-    if (drag && dragged.current) place(drag.rule, addressAt(e.clientX, e.clientY));
+    if (drag && dragged.current) place(drag.rule, addressAt(e.clientX, e.clientY), { x: e.clientX, y: e.clientY });
     setDrag(null);
   };
 
@@ -184,7 +189,9 @@ function Round({ number, level, onList, onAgain, onNext }: RoundProps) {
     const half = repaired.filter((a) => fixedOn(a).length < fixedOn(a)[0].problems);
     // When the plan goes live, everything that is not broken gets its light.
     const lit = score ? items.map((i) => i.address).filter((a) => !missed.includes(a)) : repaired.filter((a) => !half.includes(a));
-    return { lit, half: score ? [] : half, missed, selected, target: over, end: !score ? "" as const : won ? "won" as const : "lost" as const };
+    const blocks: Record<string, ReturnType<typeof blockOf>[]> = {};
+    answers.forEach((a, i) => { if (a.correct) (blocks[round.moves[i].address] ??= []).push(blockOf(round.moves[i].rule)); });
+    return { blocks, lit, half: score ? [] : half, missed, selected, target: over, end: !score ? "" as const : won ? "won" as const : "lost" as const };
   }, [items, answers, score, selected, over]);
 
   const item = items.find((i) => i.address === selected);
@@ -198,9 +205,7 @@ function Round({ number, level, onList, onAgain, onNext }: RoundProps) {
   return (
     <div className="dive">
       {items.length > 0 && !flat && (
-        <Suspense fallback={null}>
-          <Dive ref={scene} seed={level.id} items={items} state={state} onSelect={setSelected} onError={() => setFlat(true)} />
-        </Suspense>
+        <Dive ref={scene} seed={level.id} items={items} state={state} onSelect={setSelected} onError={() => setFlat(true)} />
       )}
       {flat && (
         <div className="flat round">
@@ -216,7 +221,7 @@ function Round({ number, level, onList, onAgain, onNext }: RoundProps) {
         </div>
         <div className="tools-top">
           <button className="glass small" aria-pressed={sound} onClick={() => { setSound(!sound); changeSound(!sound); }}>Sound {sound ? "on" : "off"}</button>
-          <button className="glass small" onClick={() => setFlat(!flat)}>{flat ? "3D view" : "Map view"}</button>
+          <button className="glass small" onClick={() => setFlat(!flat)}>{flat ? "Cloud view" : "Map view"}</button>
           {!score && <button className="glass small" disabled={busy} onClick={askHint}>Hint, −50 points</button>}
           {!score && <span className="lives" role="img" aria-label={`${mistakes} of ${maxMistakes} mistakes`}>{[0, 1, 2].map((i) => <i key={i} className={i < maxMistakes - mistakes ? "" : "off"} />)}</span>}
           {!score && <button className="go" disabled={busy || items.length === 0} onClick={() => run(() => finish(round))}>Apply the plan</button>}
@@ -240,11 +245,12 @@ function Round({ number, level, onList, onAgain, onNext }: RoundProps) {
 
       {!score && (
         <section className="dock" aria-label="Fixes">
-          <p>{!selected ? (flat ? "Choose a resource to read it." : <>Choose a device to fly to it<span className="wide">, or ride with W A S D</span>.</>) : answers.length === 0 ? "Is something wrong here? Click a fix to throw it at this device." : ""}</p>
+          <p>{!selected ? (flat ? "Choose a resource to read it." : <>Choose a device to read it<span className="wide">. You can also fly with W A S D</span>.</>) : answers.length === 0 ? "Is something wrong here? Drop a block on this device, or click it." : ""}</p>
           <div className="sparks">
             {pieces.map((p, i) => (
               <button
                 key={p.rule}
+                style={{ "--block": blockOf(p.rule).color } as React.CSSProperties}
                 className={hint?.rule === p.rule ? "spark target" : "spark"}
                 data-rule={p.rule}
                 title={p.fix}
@@ -254,7 +260,7 @@ function Round({ number, level, onList, onAgain, onNext }: RoundProps) {
                 onPointerCancel={() => setDrag(null)}
                 onClick={() => !dragged.current && place(p.rule, selected)}
               >
-                <span className="orb"><Icon rule={p.rule} /></span>
+                <Icon rule={p.rule} />
                 {p.name}
                 {i < 9 && <kbd>{i + 1}</kbd>}
               </button>
@@ -262,7 +268,7 @@ function Round({ number, level, onList, onAgain, onNext }: RoundProps) {
           </div>
         </section>
       )}
-      {drag && inHand && <div className="spark ghost" style={{ left: drag.x, top: drag.y }} aria-hidden="true"><span className="orb"><Icon rule={inHand.rule} /></span>{inHand.name}</div>}
+      {drag && inHand && <div className="spark ghost" style={{ left: drag.x, top: drag.y, "--block": blockOf(inHand.rule).color } as React.CSSProperties} aria-hidden="true"><Icon rule={inHand.rule} />{inHand.name}</div>}
     </div>
   );
 }
@@ -314,7 +320,7 @@ const Card = ({ finding, title, good }: { finding: api.Finding; title: string; g
 function Result({ score, won, onList, onAgain, onNext }: { score: api.Score; won: boolean } & Pick<RoundProps, "onList" | "onAgain" | "onNext">) {
   const left = score.total - score.fixed;
   const text =
-    score.mistakes === maxMistakes ? "Three wrong fixes. The release was stopped."
+    score.mistakes === maxMistakes ? "Three wrong blocks. The release was stopped."
     : score.total === 0 ? (score.mistakes === 0 ? "Right, this system was safe from the start." : "This system was safe from the start.")
     : left === 0 ? "The whole system has its light back."
     : `The plan went live with ${left} of ${score.total} problems. Fly to the red devices to see them.`;

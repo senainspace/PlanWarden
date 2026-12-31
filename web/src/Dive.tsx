@@ -3,7 +3,7 @@ import type { LevelItem } from "./api";
 import { groupOf, shortName, typeName } from "./PlanMap";
 import { createWorld, type World, type WorldState } from "./world";
 
-export type Scene = Pick<World, "pick" | "throwFix">;
+export type Scene = Pick<World, "pick" | "dropBlock">;
 
 interface Props {
   ref: Ref<Scene>;
@@ -11,10 +11,10 @@ interface Props {
   items: LevelItem[];
   state: WorldState;
   onSelect: (address: string) => void;
-  onError: () => void; // this browser cannot draw in 3D
+  onError: () => void; // this browser cannot draw it
 }
 
-// Dive connects React to the 3D scene. The names of the devices are normal buttons above the canvas.
+// Dive connects React to the scene. The names of the devices are normal buttons above the canvas.
 export default function Dive({ ref, seed, items, state, onSelect, onError }: Props) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const labels = useRef<(HTMLButtonElement | null)[]>([]);
@@ -24,10 +24,11 @@ export default function Dive({ ref, seed, items, state, onSelect, onError }: Pro
 
   useEffect(() => {
     try {
+      labels.current.length = items.length;
       const devices = items.map((i) => ({ address: i.address, group: groupOf(i).name, open: i.access !== "" }));
       world.current = createWorld(canvas.current!, labels.current as HTMLElement[], devices, seed, (a) => select.current(a));
     } catch (e) {
-      console.warn("no 3D:", e);
+      console.warn("no scene:", e);
       onError();
     }
     return () => world.current?.dispose();
@@ -36,7 +37,7 @@ export default function Dive({ ref, seed, items, state, onSelect, onError }: Pro
   useEffect(() => world.current?.update(state), [state]);
   useImperativeHandle(ref, () => ({
     pick: (x, y) => world.current?.pick(x, y) ?? null,
-    throwFix: (address, right) => world.current?.throwFix(address, right),
+    dropBlock: (...args) => world.current?.dropBlock(...args),
   }), []);
 
   return (
