@@ -129,10 +129,11 @@ func writeList(b *strings.Builder, findings []Finding, withFix bool) {
 			fmt.Fprintf(b, "- and %d more\n", len(findings)-maxShown)
 			return
 		}
-		fmt.Fprintf(b, "- **%s: %s**<br>%s: %s\n", f.Severity, plain(f.Policy), code(f.Address), plain(f.Reason))
+		fmt.Fprintf(b, "- **%s: %s**<br>%s: %s", f.Severity, plain(f.Policy), code(f.Address), plain(f.Reason))
 		if withFix {
-			fmt.Fprintf(b, "  <br>Fix: %s\n", plain(f.Fix))
+			fmt.Fprintf(b, "<br>Fix: %s", plain(f.Fix))
 		}
+		b.WriteString("\n")
 	}
 }
 
